@@ -43,7 +43,7 @@ function mockSheet() {
   };
 }
 
-function fixture() {
+function fixture({ buildBilling = false } = {}) {
   const sheets = new Map();
   const email = [];
   const spreadsheet = {
@@ -51,14 +51,20 @@ function fixture() {
     insertSheet(name) { const sheet = mockSheet(); sheets.set(name, sheet); return sheet; },
   };
   const context = vm.createContext({
-    PropertiesService: { getScriptProperties: () => ({ getProperty: () => "test-only" }) },
+    PropertiesService: { getScriptProperties: () => ({
+      getProperty: (name) => name === "APEX_BUILD_BILLING_TEST" ? (buildBilling ? "1" : null) : "test-only",
+    }) },
     ContentService: {
       MimeType: { JSON: "application/json" },
-      createTextOutput(value) { return { setMimeType: () => JSON.parse(value) }; },
+      createTextOutput(value) {
+        const result = JSON.parse(value);
+        Object.defineProperty(result, "setMimeType", { value: () => result });
+        return result;
+      },
     },
     SpreadsheetApp: { getActive: () => spreadsheet, flush: () => {} },
     LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
-    Utilities: { formatDate: () => "2026-12-02 10:00 AM" },
+    Utilities: { formatDate: () => "2026-12-02 10:00 AM", getUuid: () => "test-build-billing-key" },
     GmailApp: { sendEmail(...args) { email.push(args); } },
   });
   vm.runInContext(fs.readFileSync("apps-script/Code.gs", "utf8"), context);
@@ -70,8 +76,37 @@ function fixture() {
     const [headers, ...data] = sheets.get(name).rows;
     return data.map((row) => Object.fromEntries(headers.map((header, i) => [header, row[i]])));
   };
-  return { request, rows, email, context };
+  return { request, rows, email, context, sheets };
 }
+
+test("Build billing stores the amount and stable key only on a verified Build test record", () => {
+  const disabled = fixture();
+  assert.equal(disabled.context.apexBuildBillingTest_({ id: 2, mode: "read" }).ok, false);
+  assert.equal(disabled.context.apexBuildBillingTest_({ mode: "ready" }).ok, false);
+  const { sheets, context, rows } = fixture({ buildBilling: true });
+  const vin = "1FTFW1ET3EFA00001";
+  const email = "build@example.test";
+  const build = mockSheet();
+  build.appendRow(["Email", "VIN", "Status"]);
+  build.appendRow([email, vin, "Active"]);
+  sheets.set("Build Reviews", build);
+  const call = (extra) => context.doPost({
+    postData: { type: "application/json", contents: JSON.stringify({
+      agent: 1, secret: "test-only", action: "buildbillingtest", id: 2, email, vin, ...extra,
+    }) },
+  });
+  assert.equal(call({ mode: "reserve", secret: "wrong" }).ok, false);
+  assert.equal(call({ mode: "ready" }).ok, true);
+  assert.equal(call({ mode: "reserve", vin: "mismatched" }).ok, false);
+  const reservation = call({ mode: "reserve" });
+  assert.equal(reservation.record?.key, "test-build-billing-key");
+  assert.equal(call({ mode: "bind", key: "stale", customerId: "cus_Test123", premiumCents: 3700 }).ok, false);
+  assert.equal(call({ mode: "bind", key: reservation.record.key, customerId: "cus_Test123", premiumCents: 3700 }).ok, true);
+  assert.equal(call({ mode: "bind", key: reservation.record.key, customerId: "cus_Another", premiumCents: 6600 }).ok, false);
+  assert.equal(rows("Build Reviews")[0]["Test Build Monthly Premium Cents"], 3700);
+  assert.equal(sheets.has("Leads"), false);
+  assert.equal(sheets.has("Payments"), false);
+});
 
 test("the shared Apps Script still dispatches existing payment and auto update requests", () => {
   const { context } = fixture();

@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
+import { billingPreviewMisconfigured, isBuildBillingInvoice, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
 import {
   agentUpdateLead,
   getStripeModeFromSecretKey,
+  requireBillingPreviewSheet,
 } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
@@ -187,7 +189,11 @@ async function updateSubscriptionMetadata(
 export async function POST(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
+  if (billingPreviewMisconfigured()) {
+    return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
+  }
   try {
+    await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
     const stripeMode = getStripeModeFromSecretKey(STRIPE_SECRET_KEY!);
     const body = await req.json().catch(() => ({}));
@@ -220,6 +226,12 @@ export async function POST(req: Request) {
     let subscriptionStatus = "";
 
     if (stripeSubscriptionId) {
+      if (isTestStripeKey(STRIPE_SECRET_KEY)) {
+        const linked = await stripe.subscriptions.retrieve(stripeSubscriptionId);
+        if (isBuildBillingTag(linked.metadata)) {
+          return NextResponse.json({ ok: false, error: "Use the Build billing panel for this subscription." }, { status: 409 });
+        }
+      }
       const subscription = await updateSubscriptionMetadata(
         stripe,
         stripeSubscriptionId,
@@ -243,13 +255,18 @@ export async function POST(req: Request) {
     }
 
     const invoiceList = await stripe.invoices.list(invoiceParams as any);
-    const paidInvoices = invoiceList.data
+    let paidInvoices = invoiceList.data
       .filter((invoice) => invoice.status === "paid" && invoice.amount_paid > 0)
       .sort((a, b) => {
         const aPaid = Date.parse(paidAtIso(a));
         const bPaid = Date.parse(paidAtIso(b));
         return aPaid - bPaid;
       });
+    if (isTestStripeKey(STRIPE_SECRET_KEY)) {
+      const cache = new Map<string, Promise<boolean>>();
+      const isBuild = await Promise.all(paidInvoices.map((invoice) => isBuildBillingInvoice(stripe, invoice, cache)));
+      paidInvoices = paidInvoices.filter((_, index) => !isBuild[index]);
+    }
 
     const existingRows = await callAgentListPayments(leadId);
     const existingInvoiceIds = new Set(

@@ -1,0 +1,142 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type Stripe from "stripe";
+import { billingPreviewMisconfigured, BUILD_BILLING_TAG, buildBillingTestEnabled, buildPremiumCents, isBuildBillingEvent, isBuildBillingInvoice } from "../lib/buildBillingTest";
+import { getSharedBillingTestCustomer, readBuildTestBilling, startBuildTestCheckout } from "../lib/buildStripeBilling";
+
+const email = "agent-test@example.test";
+const buildKey = "test-build-key";
+const buildMetadata = { [BUILD_BILLING_TAG]: buildKey };
+const details = { key: buildKey, customer: "cus_test", cents: 3700, origin: "http://localhost:3000", customerPath: "/agent/customers/build-2" };
+
+async function* list<T>(items: T[]) { yield* items; }
+
+function fixture() {
+  const customers: Array<{ id: string; email: string; metadata: Stripe.Metadata; livemode: boolean }> = [];
+  const plans: Stripe.Subscription[] = [];
+  const sessions: Stripe.Checkout.Session[] = [];
+  const requests: Array<{ params: Stripe.Checkout.SessionCreateParams; options: Stripe.RequestOptions }> = [];
+  const invoiceRequests: string[] = [];
+  let reads = 0;
+  const stripe = {
+    customers: {
+      list: ({ email: value }: { email: string }) => list(customers.filter((customer) => customer.email === value)),
+      retrieve: async (id: string) => customers.find((customer) => customer.id === id),
+      create: async (params: { email: string; metadata: Stripe.Metadata }) => {
+        const customer = { ...params, id: "cus_test", livemode: false };
+        customers.push(customer);
+        return customer;
+      },
+    },
+    subscriptions: {
+      list: () => list(plans),
+      retrieve: async (id: string) => { ++reads; return plans.find((plan) => plan.id === id); },
+    },
+    checkout: { sessions: {
+      list: () => list(sessions),
+      create: async (params: Stripe.Checkout.SessionCreateParams, options: Stripe.RequestOptions) => {
+        requests.push({ params, options });
+        return { status: "open", url: "https://checkout.stripe.com/test" };
+      },
+    } },
+    invoices: {
+      list: async ({ subscription }: { subscription: string }) => {
+        invoiceRequests.push(subscription);
+        return { data: [] };
+      },
+    },
+  } as unknown as Stripe;
+  return { stripe, customers, plans, sessions, requests, invoiceRequests, reads: () => reads };
+}
+
+function subscription(id: string, status: Stripe.Subscription.Status, metadata: Stripe.Metadata, cents = 3700, period = 1893456000) {
+  return { id, status, metadata, items: { data: [{ price: { unit_amount: cents }, current_period_end: period }] } } as Stripe.Subscription;
+}
+
+test("Build billing cannot operate with a live key or on Vercel Production", () => {
+  const env = { NEXT_PUBLIC_APEX_BUILD_BILLING_TEST: "1", STRIPE_SECRET_KEY: "sk_test_mock" };
+  assert.equal(buildBillingTestEnabled(env), true);
+  assert.equal(buildBillingTestEnabled({ ...env, VERCEL_ENV: "production" }), false);
+  assert.equal(buildBillingTestEnabled({ ...env, STRIPE_SECRET_KEY: "sk_live_mock" }), false);
+  assert.equal(buildBillingTestEnabled({ ...env, NEXT_PUBLIC_APEX_BUILD_BILLING_TEST: "0" }), false);
+  assert.equal(billingPreviewMisconfigured({ ...env, STRIPE_SECRET_KEY: "sk_live_mock" }), true);
+  assert.equal(billingPreviewMisconfigured({ STRIPE_SECRET_KEY: "sk_live_mock" }), false);
+});
+
+test("Build pricing validates cents and remains independent of Auto pricing", () => {
+  assert.equal(buildPremiumCents("$37.50"), 3750);
+  for (const invalid of ["", "0.49", "-1", "1.234", "1000000", "1e3"]) assert.equal(buildPremiumCents(invalid), null);
+});
+
+test("Build-first enrollment provides the same Stripe customer when Auto is added later", async () => {
+  const f = fixture();
+  const build = await getSharedBillingTestCustomer(f.stripe, email, []);
+  const auto = await getSharedBillingTestCustomer(f.stripe, email, []);
+  assert.equal(auto.id, build.id);
+  assert.equal(f.customers.length, 1);
+});
+
+test("Auto-first enrollment reuses the linked customer and refuses conflicting links", async () => {
+  const f = fixture();
+  f.customers.push({ id: "cus_auto", email, metadata: { leadId: "12" }, livemode: false });
+  assert.equal((await getSharedBillingTestCustomer(f.stripe, email, ["cus_auto"])).id, "cus_auto");
+  await assert.rejects(getSharedBillingTestCustomer(f.stripe, email, ["cus_auto", "cus_other"]), /More than one/);
+  await assert.rejects(getSharedBillingTestCustomer(f.stripe, "another@example.test", ["cus_auto"]), /does not match/);
+});
+
+test("Build can start while Auto is already active, with its own premium and checkout tag", async () => {
+  const f = fixture();
+  f.plans.push(subscription("sub_auto", "active", { leadId: "8" }, 12200));
+  await startBuildTestCheckout(f.stripe, details);
+  const { params, options } = f.requests[0];
+  assert.deepEqual(params.subscription_data?.metadata, buildMetadata);
+  assert.equal(params.mode, "subscription");
+  assert.equal(params.customer, "cus_test");
+  assert.equal(params.line_items?.[0].price_data?.unit_amount, 3700);
+  assert.equal(params.line_items?.[0].price_data?.recurring?.interval, "month");
+  await startBuildTestCheckout(f.stripe, details);
+  assert.equal(f.requests[1].options.idempotencyKey, options.idempotencyKey);
+});
+
+test("Build checkout reuses its open session and refuses another for a different amount", async () => {
+  const f = fixture();
+  f.sessions.push({ id: "cs_open", status: "open", metadata: buildMetadata, url: "https://checkout.stripe.com/open", amount_total: 3700 } as unknown as Stripe.Checkout.Session);
+  assert.equal(await startBuildTestCheckout(f.stripe, details), "https://checkout.stripe.com/open");
+  await assert.rejects(startBuildTestCheckout(f.stripe, { ...details, cents: 4200 }), /already open/);
+  assert.equal(f.requests.length, 0);
+});
+
+test("A completed Build checkout and a current Build subscription both block duplicate billing", async () => {
+  const f = fixture();
+  f.sessions.push({ id: "cs_completed", status: "complete", metadata: buildMetadata, subscription: "sub_build" } as unknown as Stripe.Checkout.Session);
+  await assert.rejects(startBuildTestCheckout(f.stripe, details), /has completed/);
+  f.plans.push(subscription("sub_build", "past_due", buildMetadata));
+  await assert.rejects(startBuildTestCheckout(f.stripe, details), /already exists/);
+  assert.equal(f.requests.length, 0);
+});
+
+test("Build status and renewal date use only its subscription and invoices", async () => {
+  const f = fixture();
+  f.plans.push(subscription("sub_auto", "active", { leadId: "8" }, 12200, 1894060800));
+  f.plans.push(subscription("sub_build", "active", buildMetadata));
+  const state = await readBuildTestBilling(f.stripe, details.customer, buildKey);
+  assert.equal(state.subscriptionPremiumCents, 3700);
+  assert.equal(state.nextBillingAt, 1893456000);
+  assert.equal(state.canStart, false);
+  assert.deepEqual(f.invoiceRequests, ["sub_build"]);
+});
+
+test("Build events do not enter Auto webhook processing or manual sync", async () => {
+  const f = fixture();
+  f.plans.push(subscription("sub_auto", "active", { leadId: "8" }));
+  f.plans.push(subscription("sub_build", "active", buildMetadata));
+  const modern = { parent: { subscription_details: { subscription: "sub_build", metadata: buildMetadata } } } as unknown as Stripe.Invoice;
+  const legacy = { subscription: "sub_build", customer: "cus_test" } as unknown as Stripe.Invoice;
+  const legacyAuto = { subscription: "sub_auto", customer: "cus_test" } as unknown as Stripe.Invoice;
+  assert.equal(await isBuildBillingEvent(f.stripe, { type: "invoice.paid", data: { object: modern } } as Stripe.Event), true);
+  const cache = new Map<string, Promise<boolean>>();
+  assert.equal(await isBuildBillingInvoice(f.stripe, legacy, cache), true);
+  assert.equal(await isBuildBillingInvoice(f.stripe, legacy, cache), true);
+  assert.equal(await isBuildBillingInvoice(f.stripe, legacyAuto, cache), false);
+  assert.equal(f.reads(), 2);
+});

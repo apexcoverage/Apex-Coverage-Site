@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
+import { isBuildBillingEvent, isTestStripeKey } from "@/lib/buildBillingTest";
 import {
   agentUpdateLead,
   getStripeModeFromSecretKey,
+  requireBillingPreviewSheet,
 } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
@@ -212,6 +214,12 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+
+    // Build test invoices belong to their subscription, not the shared customer's Auto lead.
+    if (!event.livemode && isTestStripeKey(STRIPE_SECRET_KEY) && await isBuildBillingEvent(stripe, event)) {
+      return NextResponse.json({ received: true });
+    }
+    if (!event.livemode) await requireBillingPreviewSheet();
 
     switch (event.type) {
       case "checkout.session.completed": {

@@ -1,5 +1,6 @@
 // lib/agentAppsScript.ts
 import "server-only";
+import { buildBillingTestEnabled } from "./buildBillingTest";
 
 const AGENT_URL =
   process.env.APPSCRIPT_AGENT_WEBHOOK_URL ||
@@ -76,6 +77,14 @@ export async function agentListLeads() {
 
 export async function agentListBuildReviews() {
   return getAgentAction("listBuildReviews");
+}
+
+export async function agentBuildBillingTest(payload: Record<string, unknown>) {
+  return postAgentAction("buildbillingtest", payload);
+}
+
+export async function requireBillingPreviewSheet() {
+  if (buildBillingTestEnabled()) await agentBuildBillingTest({ mode: "ready" });
 }
 
 export async function agentUpdateLead(id: number, patch: Record<string, any>) {

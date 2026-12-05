@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
+import { billingPreviewMisconfigured, buildBillingEmail, buildBillingTestEnabled } from "@/lib/buildBillingTest";
+import { BuildBillingError, getSharedBillingTestCustomer } from "@/lib/buildStripeBilling";
 import {
+  agentListLeads,
   agentUpdateLead,
   getStripeModeFromSecretKey,
+  requireBillingPreviewSheet,
 } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
@@ -113,7 +117,11 @@ async function getOrCreateStripeCustomer(params: {
 export async function POST(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
+  if (billingPreviewMisconfigured()) {
+    return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
+  }
   try {
+    await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
     const stripeMode = getStripeModeFromSecretKey(STRIPE_SECRET_KEY!);
 
@@ -157,15 +165,29 @@ export async function POST(req: Request) {
       req.headers.get("origin") ||
       (req.headers.get("host") ? `https://${req.headers.get("host")}` : "");
 
+    const billingTest = buildBillingTestEnabled();
     const successUrl =
-      STRIPE_SUCCESS_URL ||
+      (!billingTest && STRIPE_SUCCESS_URL) ||
       (origin ? `${origin}/agent/customers/${leadId}?paid=1` : "");
 
     const cancelUrl =
-      STRIPE_CANCEL_URL ||
+      (!billingTest && STRIPE_CANCEL_URL) ||
       (origin ? `${origin}/agent/customers/${leadId}?canceled=1` : "");
 
-    const customer = await getOrCreateStripeCustomer({
+    let sharedTestCustomer: Stripe.Customer | undefined;
+    if (billingTest) {
+      const { rows } = await agentListLeads();
+      const savedAuto = rows.find((row: { id: number }) => Number(row.id) === leadId);
+      if (!savedAuto) throw new BuildBillingError("The Auto record could not be verified.");
+      const savedEmail = buildBillingEmail(savedAuto.email);
+      if (savedEmail) {
+        if (buildBillingEmail(email) !== savedEmail) throw new BuildBillingError("Reload the profile to confirm the Auto customer email.");
+        const customer = await getSharedBillingTestCustomer(stripe, savedEmail, [String(savedAuto.stripeCustomerId || "")]);
+        sharedTestCustomer = await stripe.customers.update(customer.id, { metadata: { leadId: String(leadId) } });
+      }
+    }
+
+    const customer = sharedTestCustomer || await getOrCreateStripeCustomer({
       stripe,
       stripeCustomerId: normalizeOptionalString(stripeCustomerId),
       email: normalizeOptionalString(email),

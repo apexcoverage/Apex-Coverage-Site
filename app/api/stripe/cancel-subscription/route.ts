@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
+import { billingPreviewMisconfigured, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
 import {
   agentUpdateLead,
   getStripeModeFromSecretKey,
+  requireBillingPreviewSheet,
 } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
@@ -22,7 +24,11 @@ function mustGetStripe() {
 export async function POST(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
+  if (billingPreviewMisconfigured()) {
+    return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
+  }
   try {
+    await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
     const stripeMode = getStripeModeFromSecretKey(STRIPE_SECRET_KEY!);
 
@@ -57,6 +63,13 @@ export async function POST(req: Request) {
         },
         { status: 400 }
       );
+    }
+
+    if (isTestStripeKey(STRIPE_SECRET_KEY)) {
+      const linked = await stripe.subscriptions.retrieve(stripeSubscriptionId.trim());
+      if (isBuildBillingTag(linked.metadata)) {
+        return NextResponse.json({ ok: false, error: "Use Build billing to cancel this subscription." }, { status: 409 });
+      }
     }
 
     const subscription = await stripe.subscriptions.update(

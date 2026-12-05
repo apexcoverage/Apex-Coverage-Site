@@ -5,6 +5,7 @@ import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
+import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
 
 type AutoLead = {
@@ -623,6 +624,10 @@ export default function CustomerProfilePage() {
       : "Auto Coverage";
 
   const billingMeta = getBillingStatusMeta(profile?.billingAuto?.billingStatus);
+  const monthlyPremiumCents = parseDollarInputToCents(profile?.billingAuto?.monthlyPremium || "");
+  const monthlyCheckoutAmount = monthlyPremiumCents !== null && monthlyPremiumCents >= 50
+    ? formatCentsForDisplay(monthlyPremiumCents)
+    : null;
 
   async function loadProfile() {
     try {
@@ -989,27 +994,23 @@ export default function CustomerProfilePage() {
     }
   }
 
-  async function collectFirstPayment() {
-    const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
-    if (!premium) {
-      alert("Set the monthly premium before collecting payment.");
-      return;
-    }
-
-    await beginStripeCheckout({
-      mode: "payment",
-      amount: Math.round(Number(premium.replace(/[$,\s]/g, "")) * 100),
-      description: `First payment for ${profile?.billingDisplay.name || "customer"}`,
-      chargeType: "first_payment",
-    });
-  }
-
   async function startMonthlyBilling() {
     const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
-    if (!premium) {
-      alert("Set the monthly premium before starting billing.");
+    if (!monthlyCheckoutAmount) {
+      alert("Save a monthly premium of at least $0.50 before starting billing.");
       return;
     }
+
+    const customerName = profile?.billingDisplay.name || "This customer";
+    const confirmed = window.confirm([
+      `${customerName}: ${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} every month.`,
+      profile?.billingAuto?.stripeSubscriptionId
+        ? "A subscription is already listed for this record. Verify its status in Stripe before starting another."
+        : "",
+      "If the first payment was already collected separately, continue only if another payment is due today.",
+      "Open Stripe Checkout?",
+    ].filter(Boolean).join("\n\n"));
+    if (!confirmed) return;
 
     await beginStripeCheckout({
       mode: "subscription",
@@ -1318,6 +1319,7 @@ export default function CustomerProfilePage() {
   const billingAuto = profile.billingAuto;
   const primaryBuild = profile.primaryBuild;
   const display = profile.display;
+  const showBuildBillingTest = Boolean(primaryBuild && process.env.NEXT_PUBLIC_APEX_BUILD_BILLING_TEST === "1");
   const autoVehicleLines = auto ? parseCardVehicles(auto).map((vehicle) =>
     [vehicle.year, vehicle.make, vehicle.model, vehicle.vin].filter(Boolean).join(" ")
   ) : [];
@@ -1758,37 +1760,43 @@ export default function CustomerProfilePage() {
           </section>
 
           <section className="card" id="profile-billing">
-            <div className="card-header card-header-with-actions">
-              <div>
-                <h2>Billing & Payments</h2>
-                <p className="subtitle">Stripe billing belongs to the auto policy record.</p>
-              </div>
-              {billingAuto && (
-                <div className="card-actions">
-                  <button className="btn-primary" onClick={collectFirstPayment} disabled={billingActionLoading}>
-                    {billingActionLoading ? "Working..." : "Collect First Payment"}
-                  </button>
-                  <button className="btn-outline" onClick={startMonthlyBilling} disabled={billingActionLoading}>
-                    Start Monthly Billing
-                  </button>
-                  <button className="btn-outline" onClick={chargeCustomerNow} disabled={billingActionLoading}>
-                    Charge Customer Now
-                  </button>
-                  <button className="btn-outline" onClick={syncStripePayments} disabled={syncPaymentsLoading}>
-                    {syncPaymentsLoading ? "Syncing..." : "Sync Stripe Payments"}
-                  </button>
-                  <button className="btn-outline" onClick={cancelSubscription} disabled={billingActionLoading}>
-                    Cancel Subscription
-                  </button>
-                </div>
-              )}
+            <div className="card-header">
+              <h2>Billing &amp; Payments</h2>
+              {billingAuto && <p className="subtitle">
+                {profile.builds.length
+                  ? showBuildBillingTest ? "Auto and Build billing are listed separately." : "These controls charge Auto coverage only. Build protection is not billed here."
+                  : "These controls apply to the Auto policy only."}
+              </p>}
             </div>
             {!billingAuto ? (
               <div className="card-body empty-state">
-                Add auto coverage before using billing tools.
+                {showBuildBillingTest ? "There is no Auto policy on this profile." : profile.builds.length
+                  ? "Build protection checkout is not available here. No Auto premium is needed for Build protection."
+                  : "No Auto policy is available for billing."}
               </div>
             ) : (
               <>
+                <div className="card-body billing-layout billing-checkouts">
+                  <div className="billing-choice">
+                    <h3>Auto first payment &amp; monthly billing</h3>
+                    <p id="monthly-checkout-detail">
+                      {monthlyCheckoutAmount
+                        ? `${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} each month.`
+                        : "Set the monthly premium on the auto policy before starting checkout."}
+                    </p>
+                    {billingAuto.stripeSubscriptionId && <p>Subscription on file. Check its status before starting a new one.</p>}
+                    <button type="button" className="btn-primary" onClick={startMonthlyBilling} disabled={billingActionLoading} aria-describedby="monthly-checkout-detail">
+                      Collect First Payment &amp; Start Auto Billing
+                    </button>
+                  </div>
+                  <div className="billing-choice">
+                    <h3>Separate payment</h3>
+                    <p id="one-time-checkout-detail">Enter a separate amount. This does not start or change monthly billing.</p>
+                    <button type="button" className="btn-outline" onClick={chargeCustomerNow} disabled={billingActionLoading} aria-describedby="one-time-checkout-detail">
+                      One-Time Auto Charge
+                    </button>
+                  </div>
+                </div>
                 <div className="card-body billing-layout">
                   <Details
                     rows={[
@@ -1806,11 +1814,20 @@ export default function CustomerProfilePage() {
                     <button className="link-button" onClick={updateCard} disabled={billingActionLoading}>
                       Update card on file
                     </button>
+                    <div className="action-stack">
+                      <button className="btn-outline" onClick={syncStripePayments} disabled={syncPaymentsLoading}>
+                        {syncPaymentsLoading ? "Syncing..." : "Sync Stripe Payments"}
+                      </button>
+                      <button className="btn-outline" onClick={cancelSubscription} disabled={billingActionLoading}>
+                        Cancel Subscription
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <PaymentHistory rows={paymentHistoryRows} onViewReceipt={viewReceipt} />
               </>
             )}
+            {showBuildBillingTest && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} />}
           </section>
 
           <section className="card" id="profile-activity">
@@ -2030,6 +2047,36 @@ export default function CustomerProfilePage() {
           display: grid;
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           gap: 1rem;
+        }
+
+        .billing-checkouts {
+          border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .billing-choice {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 0.45rem;
+        }
+
+        .billing-choice h3,
+        .billing-choice p {
+          margin: 0;
+        }
+
+        .billing-choice h3 {
+          font-size: 0.95rem;
+        }
+
+        .billing-choice p {
+          color: var(--text-muted);
+          font-size: 0.85rem;
+        }
+
+        .billing-choice button {
+          margin-top: auto;
+          text-align: left;
         }
 
         .payment-history-scroll,
