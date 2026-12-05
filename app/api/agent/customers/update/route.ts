@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import { agentUpdateLead } from "@/lib/agentAppsScript";
 import { policyPeriodIsTooShort } from "@/lib/insuranceCards";
+import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
 export async function POST(req: Request) {
   const denied = await requireEmployeeApi(req);
@@ -129,7 +130,10 @@ export async function POST(req: Request) {
           : String(activityNote).trim();
     }
 
-    if (status !== undefined) patch.status = status;
+    if (status !== undefined) {
+      if (isCoverageCustomer("auto", { status })) return NextResponse.json({ ok: false, error: "Activate coverage from Customer Setup." }, { status: 409 });
+      patch.status = status;
+    }
 
     await agentUpdateLead(numericId, patch);
 

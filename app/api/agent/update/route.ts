@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
+import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
 // Reuse the same env vars pattern as your /api/agent/leads route
 const AGENT_URL =
@@ -92,7 +93,10 @@ export async function POST(req: Request) {
         : String(vehicles);
     }
 
-    if (status !== undefined) patch.status = status;
+    if (status !== undefined) {
+      if (isCoverageCustomer("auto", { status })) return NextResponse.json({ ok: false, error: "Activate coverage from Customer Setup." }, { status: 409 });
+      patch.status = status;
+    }
 
     const payload = {
       action: "updateLead", // lowercased in Apps Script -> "updatelead"

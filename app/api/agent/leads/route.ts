@@ -5,6 +5,7 @@ import {
   agentUpdateLead,
 } from "@/lib/agentAppsScript";
 import { requireEmployeeApi } from "@/lib/internalAuth";
+import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
 // GET /api/agent/leads  -> list leads for dashboard
 export async function GET(req: Request) {
@@ -43,6 +44,9 @@ export async function POST(req: Request) {
       );
     }
 
+    if (isCoverageCustomer("auto", patch)) {
+      return NextResponse.json({ ok: false, error: "Activate coverage from Customer Setup." }, { status: 409 });
+    }
     await agentUpdateLead(Number(id), patch);
 
     return NextResponse.json({ ok: true, id, patch });

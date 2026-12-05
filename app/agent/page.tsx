@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { coverageStage } from "@/lib/agentLifecycle";
+import { coverageStage, sameRequestVehicle } from "@/lib/agentLifecycle";
 
 type AutoLead = {
   id: number;
@@ -20,6 +20,10 @@ type AutoLead = {
   status?: string;
   agent?: string;
   policyNumber?: string;
+  source?: string;
+  requestReference?: string;
+  followUpDate?: string;
+  documentsReceived?: string;
 };
 
 type BuildReview = {
@@ -54,6 +58,9 @@ type BuildReview = {
   agent?: string;
   source?: string;
   activityLog?: string;
+  requestReference?: string;
+  followUpDate?: string;
+  documentsReceived?: string;
 };
 
 type ApiListResponse<T> = {
@@ -193,16 +200,11 @@ function vehicleLabel(item: {
 }
 
 function isAutoCustomer(lead: AutoLead) {
-  return (lead.status || "") === "Won";
+  return coverageStage("auto", lead.status) === "active";
 }
 
 function isBuildCustomer(review: BuildReview) {
-  return (review.status || "") === "Active";
-}
-
-function isClosedPipelineStatus(status?: string) {
-  return ["archived", "lost", "rejected", "do not contact", "inactive", "canceled"]
-    .includes(String(status || "").trim().toLowerCase());
+  return coverageStage("build", review.status) === "active";
 }
 
 function normalizeAutoInterest(value?: string) {
@@ -232,10 +234,32 @@ export default function AgentDashboardPage() {
   ])), [autoLeads, buildReviews, employeeNames]);
 
   const [search, setSearch] = useState("");
-  const [view, setView] = useState<"pipeline" | "onboarding">("pipeline");
+  const [view, setView] = useState<"pipeline" | "onboarding" | "closed">("pipeline");
   const [productFilter, setProductFilter] = useState<ProductFilter>("all");
   const [statusFilter, setStatusFilter] = useState("");
   const [agentFilter, setAgentFilter] = useState("");
+  const [workFilter, setWorkFilter] = useState("mine");
+  const [currentAgent, setCurrentAgent] = useState("");
+  const [filtersReady, setFiltersReady] = useState(false);
+  const [queueNotice, setQueueNotice] = useState("");
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("apex-pipeline-view-v1") || "{}");
+      if (["pipeline", "onboarding", "closed"].includes(saved.view)) setView(saved.view);
+      if (["all", "build-review", "auto-quote"].includes(saved.productFilter)) setProductFilter(saved.productFilter);
+      if (["mine", "all", "unassigned", "due", "documents"].includes(saved.workFilter)) setWorkFilter(saved.workFilter);
+      if (typeof saved.statusFilter === "string") setStatusFilter(saved.statusFilter);
+      if (typeof saved.agentFilter === "string") setAgentFilter(saved.agentFilter);
+    } catch { /* Session storage may be unavailable. */ }
+    setFiltersReady(true);
+    fetch("/api/internal/auth/me", { cache: "no-store" }).then((res) => res.json()).then((data) => setCurrentAgent(data.user?.name || "")).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!filtersReady) return;
+    try { sessionStorage.setItem("apex-pipeline-view-v1", JSON.stringify({ view, productFilter, workFilter, statusFilter, agentFilter })); } catch { /* Keep working without saved filters. */ }
+  }, [filtersReady, view, productFilter, workFilter, statusFilter, agentFilter]);
 
   const [activeWorksheetLead, setActiveWorksheetLead] =
     useState<AutoLead | null>(null);
@@ -305,12 +329,12 @@ export default function AgentDashboardPage() {
     });
 
     const buildItems: DashboardItem[] = buildReviews
-      .filter((review) => !isBuildCustomer(review) && !isClosedPipelineStatus(review.status))
+      .filter((review) => !isBuildCustomer(review))
       .map((review) => {
         const vehicle = vehicleLabel(review);
         const relatedAutoLeads = autoByContact.get(contactKey(review)) || [];
         const relatedAutoLead =
-          relatedAutoLeads.find(isAutoCustomer) || relatedAutoLeads[0];
+          relatedAutoLeads.find((row) => sameRequestVehicle(row, review) && isAutoCustomer(row)) || relatedAutoLeads.find((row) => sameRequestVehicle(row, review));
         const searchText = [
           review.name,
           review.email,
@@ -320,6 +344,7 @@ export default function AgentDashboardPage() {
           review.vin,
           review.partsList,
           review.tierInterest,
+          review.requestReference,
         ]
           .join(" ")
           .toLowerCase();
@@ -345,17 +370,18 @@ export default function AgentDashboardPage() {
       });
 
     const autoItems: DashboardItem[] = autoLeads
-      .filter((lead) => !isAutoCustomer(lead) && !isClosedPipelineStatus(lead.status))
+      .filter((lead) => !isAutoCustomer(lead))
       .map((lead) => {
         const vehicle = vehicleLabel(lead);
         const relatedBuildReviews = buildByContact.get(contactKey(lead)) || [];
         const relatedBuildReview =
-          relatedBuildReviews.find(isBuildCustomer) || relatedBuildReviews[0];
+          relatedBuildReviews.find((row) => sameRequestVehicle(row, lead) && isBuildCustomer(row)) || relatedBuildReviews.find((row) => sameRequestVehicle(row, lead));
         const searchText = [
           lead.name,
           lead.email,
           lead.phone,
           lead.zip,
+          lead.requestReference,
           vehicle,
         ]
           .join(" ")
@@ -394,26 +420,32 @@ export default function AgentDashboardPage() {
           ? AUTO_STATUS_OPTIONS
           : Array.from(new Set([...BUILD_STATUS_OPTIONS, ...AUTO_STATUS_OPTIONS]));
 
+    if (view === "closed") return Array.from(new Set(dashboardItems.filter((item) => coverageStage(item.kind === "auto-quote" ? "auto" : "build", item.status) === "closed").map((item) => item.status)));
     return options.filter(Boolean);
-  }, [productFilter]);
+  }, [productFilter, view, dashboardItems]);
 
   const visibleItems = useMemo(() => {
     const s = search.trim().toLowerCase();
-    const seen = new Set<string>();
+    function details(item: DashboardItem) { return item.kind === "auto-quote" ? item.autoLead : item.buildReview; }
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const due = (item: DashboardItem) => { const date = details(item).followUpDate; return Boolean(date && date <= today); };
+    const docs = (item: DashboardItem) => /^(true|yes)$/i.test(details(item).documentsReceived || "");
     return dashboardItems.filter((item) => {
       if (coverageStage(item.kind === "auto-quote" ? "auto" : "build", item.status) !== view) return false;
       if (productFilter !== "all" && item.kind !== productFilter) return false;
       if (statusFilter && item.status !== statusFilter) return false;
       if (agentFilter && item.agent !== agentFilter) return false;
       if (s && !item.searchText.includes(s)) return false;
-      if (view === "onboarding") {
-        const key = String(item.email || "").trim().toLowerCase() || String(item.phone || "").replace(/\D/g, "") || item.key;
-        if (seen.has(key)) return false;
-        seen.add(key);
-      }
+      if (view !== "pipeline" || s || agentFilter) return true;
+      if (workFilter === "mine" && currentAgent && item.agent && item.agent.toLowerCase() !== currentAgent.toLowerCase()) return false;
+      if (workFilter === "unassigned" && item.agent) return false;
+      if (workFilter === "due" && !due(item)) return false;
+      if (workFilter === "documents" && !docs(item)) return false;
       return true;
-    });
-  }, [dashboardItems, productFilter, statusFilter, agentFilter, search, view]);
+    }).sort((a, b) => view === "pipeline"
+      ? Number(due(b)) - Number(due(a)) || Number(!b.agent) - Number(!a.agent) || Number(docs(b)) - Number(docs(a))
+      : 0);
+  }, [dashboardItems, productFilter, statusFilter, agentFilter, search, view, workFilter, currentAgent]);
 
   const stats = useMemo(() => {
     const buildOpen = buildReviews.filter((review) => coverageStage("build", review.status) === "pipeline")
@@ -438,19 +470,10 @@ export default function AgentDashboardPage() {
   }, [autoLeads, buildReviews, dashboardItems]);
 
   async function updateAutoLead(id: number, patch: Partial<AutoLead>) {
+    setQueueNotice("");
     setSavingKey(`auto-quote-${id}`);
     try {
-      const current = autoLeads.find((lead) => lead.id === id);
-      let finalPatch: Partial<AutoLead> = { ...patch };
-
-      if (patch.status === "Won" && current && !current.policyNumber) {
-        const now = new Date();
-        const mm = String(now.getMonth() + 1).padStart(2, "0");
-        const yy = String(now.getFullYear()).slice(-2);
-        const formattedId = String(id).padStart(2, "0");
-        finalPatch.policyNumber = `APX-321326${mm}${yy}-${formattedId}`;
-      }
-
+      const finalPatch = patch;
       const res = await fetch("/api/agent/leads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -465,15 +488,18 @@ export default function AgentDashboardPage() {
           lead.id === id ? { ...lead, ...finalPatch } : lead
         )
       );
+      return true;
     } catch (err: any) {
       console.error(err);
-      alert(`Could not save auto coverage changes: ${err.message || err}`);
+      setQueueNotice(err.message || "Could not save changes.");
+      return false;
     } finally {
       setSavingKey(null);
     }
   }
 
   async function updateBuildReview(id: number, patch: Partial<BuildReview>) {
+    setQueueNotice("");
     setSavingKey(`build-review-${id}`);
     try {
       const res = await fetch("/api/agent/build-reviews", {
@@ -490,9 +516,11 @@ export default function AgentDashboardPage() {
           review.id === id ? { ...review, ...patch } : review
         )
       );
+      return true;
     } catch (err: any) {
       console.error(err);
-      alert(`Could not save build review changes: ${err.message || err}`);
+      setQueueNotice(err.message || "Could not save changes.");
+      return false;
     } finally {
       setSavingKey(null);
     }
@@ -780,7 +808,13 @@ export default function AgentDashboardPage() {
         <div className="mb-5 flex gap-2" role="tablist" aria-label="Agent work queue">
           <button type="button" role="tab" aria-selected={view === "pipeline"} className={view === "pipeline" ? "apex-agent-button-primary px-4 py-2 text-sm" : "apex-agent-button-secondary px-4 py-2 text-sm"} onClick={() => { setView("pipeline"); setStatusFilter(""); }}>Pipeline</button>
           <button type="button" role="tab" aria-selected={view === "onboarding"} className={view === "onboarding" ? "apex-agent-button-primary px-4 py-2 text-sm" : "apex-agent-button-secondary px-4 py-2 text-sm"} onClick={() => { setView("onboarding"); setStatusFilter(""); }}>Customer Setup</button>
+          <button type="button" role="tab" aria-selected={view === "closed"} className={view === "closed" ? "apex-agent-button-primary px-4 py-2 text-sm" : "apex-agent-button-secondary px-4 py-2 text-sm"} onClick={() => { setView("closed"); setStatusFilter(""); }}>Closed</button>
         </div>
+        {view === "pipeline" && <div className="mb-4 flex flex-wrap gap-2" aria-label="Follow-up filters">
+          {([["mine", "My follow-ups"], ["all", "All requests"], ["unassigned", "Unassigned"], ["due", "Due now"], ["documents", "Documents received"]] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={workFilter === value} className={workFilter === value ? "apex-agent-button-primary px-3 py-2 text-sm" : "apex-agent-button-secondary px-3 py-2 text-sm"} onClick={() => { setAgentFilter(""); setWorkFilter(value); }}>{label}</button>
+          ))}
+        </div>}
 
         <section className="apex-agent-card mb-6 grid gap-3 p-4 lg:grid-cols-[1fr_auto_auto_auto] lg:items-end">
           <div className="flex flex-col text-xs">
@@ -829,6 +863,7 @@ export default function AgentDashboardPage() {
           />
         </section>
 
+        {queueNotice && <p className="mb-4 rounded-md bg-red-50 p-3 text-sm text-red-800" role="alert">{queueNotice}</p>}
         {error && (
           <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             {error}
@@ -859,6 +894,8 @@ export default function AgentDashboardPage() {
               <tbody>
                 {visibleItems.map((item) => {
                   const disabled = savingKey === item.key;
+                  const record = item.kind === "auto-quote" ? item.autoLead : item.buildReview;
+                  const updateTask = (patch: { followUpDate?: string; documentsReceived?: string }) => item.kind === "auto-quote" ? updateAutoLead(item.id, patch) : updateBuildReview(item.id, patch);
                   return (
                     <tr
                       key={item.key}
@@ -889,16 +926,18 @@ export default function AgentDashboardPage() {
                       <td className="px-3 py-3">
                         <div className="font-medium">{item.name || "-"}</div>
                         <div className="mt-1 text-xs text-gray-500">
-                          {item.phone || "-"}
+                          {item.phone ? <a className="underline" href={"tel:" + item.phone}>{item.phone}</a> : "-"}
                         </div>
                         <div className="text-xs text-gray-500">
-                          {item.email || ""}
+                          {item.email && <a className="underline" href={"mailto:" + item.email}>{item.email}</a>}
                         </div>
                       </td>
                       <td className="px-3 py-3">
                         <div>{item.vehicle || "-"}</div>
                         <div className="mt-1 text-xs text-gray-500">
                           ZIP {item.zip || "-"}
+                          {record.requestReference && <div>{record.requestReference}</div>}
+                          {record.source && <div>Source: {record.source}</div>}
                         </div>
                       </td>
                       <td className="px-3 py-3">
@@ -909,7 +948,7 @@ export default function AgentDashboardPage() {
                         )}
                       </td>
                       <td className="px-3 py-3">
-                        {view === "onboarding" ? <span className="inline-block rounded-md bg-blue-100 px-2 py-1 text-xs font-semibold text-blue-800">In setup</span> : <select
+                        {view === "closed" ? <span>{item.status}</span> : view === "onboarding" ? <span className="inline-block rounded-md bg-blue-100 px-2 py-1 text-xs font-semibold text-blue-800">In setup</span> : <select
                           className="w-full min-w-[150px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
                           value={item.status || ""}
                           disabled={disabled}
@@ -956,8 +995,14 @@ export default function AgentDashboardPage() {
                         </select>
                       </td>
                       <td className="px-3 py-3 text-right">
+                        {view === "pipeline" && <div className="mb-2 flex flex-wrap justify-end gap-2 text-xs">
+                          <label className="flex items-center gap-1">Follow up <input aria-label={"Follow-up date for " + item.name} type="date" disabled={disabled} key={record.followUpDate || "empty"} defaultValue={record.followUpDate || ""} onBlur={(event) => { if (event.target.value !== (record.followUpDate || "")) void updateTask({ followUpDate: event.target.value }); }} /></label>
+                          <label className="flex items-center gap-1"><input type="checkbox" disabled={disabled} checked={/^(true|yes)$/i.test(record.documentsReceived || "")} onChange={(event) => void updateTask({ documentsReceived: event.target.checked ? "Yes" : "No" })} /> Docs received</label>
+                        </div>}
                         <div className="flex min-w-[170px] flex-wrap justify-end gap-1">
-                          {view === "onboarding" ? (
+                          {view === "pipeline" && <Link href={"/agent/quotes/new/" + (item.kind === "auto-quote" ? "auto?fromLead=auto-" : "modified-vehicle?fromLead=build-") + item.id} className="rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800">Create quote</Link>}
+                          {view === "closed" && !/^(do not contact|inactive|cancelled|canceled)$/i.test(item.status) && <button type="button" disabled={disabled} className="rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800" onClick={() => item.kind === "auto-quote" ? updateAutoLead(item.id, { status: "In Progress" }) : updateBuildReview(item.id, { status: "Under Review" })}>Reopen request</button>}
+                          {view === "closed" ? null : view === "onboarding" ? (
                             <Link href={`/agent/onboarding/${item.kind === "auto-quote" ? "auto" : "build"}-${item.id}`} className="rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white">Continue setup</Link>
                           ) : item.kind === "build-review" ? (
                             <>
@@ -985,7 +1030,7 @@ export default function AgentDashboardPage() {
                                   onClick={() => addAutoCoverage(item)}
                                   className="rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
                                 >
-                                  Add Auto
+                                  Add Auto Interest
                                 </button>
                               )}
                               <button
@@ -1023,7 +1068,7 @@ export default function AgentDashboardPage() {
                                   onClick={() => addBuildCoverage(item)}
                                   className="rounded-md border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-blue-50 disabled:opacity-60"
                                 >
-                                  Add Build
+                                  Add Build Interest
                                 </button>
                               )}
                               <button
@@ -1065,7 +1110,7 @@ export default function AgentDashboardPage() {
           review={activeBuildReview}
           onClose={() => setActiveBuildReview(null)}
           onSave={async (id, patch) => {
-            await updateBuildReview(id, patch);
+            if (!(await updateBuildReview(id, patch))) throw new Error("Your changes were not saved. Please retry.");
             setActiveBuildReview((prev) =>
               prev && prev.id === id ? { ...prev, ...patch } : prev
             );
@@ -1384,7 +1429,10 @@ function BuildReviewPanel({
   const [draft, setDraft] = useState<BuildReview>(review);
   const [saving, setSaving] = useState(false);
 
+  const [saveMessage, setSaveMessage] = useState("");
+
   function updateDraft(field: keyof BuildReview, value: string) {
+    setSaveMessage("");
     setDraft((prev) => ({ ...prev, [field]: value }));
   }
 
@@ -1418,7 +1466,9 @@ function BuildReviewPanel({
         autoInsuranceReview: draft.autoInsuranceReview,
         activityNote: "Build review intake updated",
       } as Partial<BuildReview>);
-      alert("Build review saved.");
+      setSaveMessage("Build review saved.");
+    } catch (cause) {
+      setSaveMessage(cause instanceof Error ? cause.message : "Could not save this build review.");
     } finally {
       setSaving(false);
     }
@@ -1447,6 +1497,7 @@ function BuildReviewPanel({
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold">Build Review Intake</h2>
+            {saveMessage && <p className="mt-1 text-sm" role="status">{saveMessage}</p>}
             <p className="text-xs text-slate-500">
               {draft.name} - {vehicleLabel(draft)}
             </p>

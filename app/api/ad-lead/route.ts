@@ -1,167 +1,37 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { agentListLeads, agentUpdateLead } from "@/lib/agentAppsScript";
+import { agentInterestRequest } from "@/lib/agentAppsScript";
+import { cleanInterest, interestError, UUID_PATTERN, type ReviewKind } from "@/lib/interestIntake";
 
 export const runtime = "nodejs";
 
-type LeadRow = {
-  id: number;
-  email?: string;
-  phone?: string;
-  year?: string;
-  make?: string;
-  model?: string;
-};
-
-function clean(value: FormDataEntryValue | null) {
-  return String(value || "").trim();
-}
-
-function normalizeEmail(value: string) {
-  return value.trim().toLowerCase();
-}
-
-function normalizePhone(value: string) {
-  return value.replace(/\D/g, "");
-}
-
-function sameLead(row: LeadRow, lead: { email: string; phone: string; year: string; make: string; model: string }) {
-  const rowEmail = normalizeEmail(row.email || "");
-  const rowPhone = normalizePhone(row.phone || "");
-
-  if (lead.email && rowEmail === lead.email) return true;
-  if (lead.phone && rowPhone === lead.phone) return true;
-
-  return (
-    String(row.year || "").trim() === lead.year &&
-    String(row.make || "").trim().toLowerCase() === lead.make.toLowerCase() &&
-    String(row.model || "").trim().toLowerCase() === lead.model.toLowerCase()
-  );
-}
-
-async function appendAdDetailsToLatestLead(details: {
-  email: string;
-  phone: string;
-  year: string;
-  make: string;
-  model: string;
-  partsValue: string;
-  interest: string;
-}) {
-  try {
-    const data = await agentListLeads();
-    const rows = Array.isArray(data.rows) ? (data.rows as LeadRow[]) : [];
-    const newestFirst = [...rows].sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
-    const match = newestFirst.find((row) => sameLead(row, details));
-
-    if (!match?.id) return;
-
-    const vehicle = [details.year, details.make, details.model].filter(Boolean).join(" ");
-    const note = [
-      "Ad landing page lead",
-      vehicle ? `Vehicle: ${vehicle}` : "",
-      details.partsValue ? `Parts value: ${details.partsValue}` : "",
-      details.interest ? `Interest: ${details.interest}` : "",
-    ]
-      .filter(Boolean)
-      .join(" | ");
-
-    await agentUpdateLead(match.id, {
-      coverage: details.interest || "Modified vehicle protection",
-      vehicles: vehicle,
-      discounts: details.partsValue ? `Approximate parts value: ${details.partsValue}` : "",
-      activityNote: note,
-    });
-  } catch (err) {
-    console.error("Could not append ad lead details", err);
+export async function POST(request: Request) {
+  const response = (data: object, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
+  if (!request.headers.get("content-type")?.includes("application/json")) return response({ ok: false, error: "Invalid request format." }, 400);
+  const body = await request.json().catch(() => null);
+  const token = typeof body?.token === "string" ? body.token.toLowerCase() : "";
+  const action = body?.action;
+  if (!UUID_PATTERN.test(token) || !["start", "load", "complete"].includes(action)) return response({ ok: false, error: "This request link is not valid." }, 400);
+  const product = body.product;
+  const kind: ReviewKind | undefined = body.kind === "auto" || body.kind === "build" ? body.kind : undefined;
+  const data = cleanInterest(body.details);
+  if (action !== "load") {
+    if (action === "start" && !["auto", "build", "both"].includes(product)) return response({ ok: false, error: "Choose what you would like help with." }, 400);
+    if (action === "complete" && !kind) return response({ ok: false, error: "Choose a valid review." }, 400);
+    const error = interestError(data, action === "complete" ? kind : undefined);
+    if (error) return response({ ok: false, error }, 400);
   }
-}
-
-export async function POST(req: Request) {
   try {
-    const gasWebAppUrl = process.env.GAS_WEBAPP_URL;
-
-    if (!gasWebAppUrl) {
-      return NextResponse.json(
-        { ok: false, error: "Missing GAS_WEBAPP_URL" },
-        { status: 500 }
-      );
-    }
-
-    const formData = await req.formData();
-    const name = clean(formData.get("name"));
-    const email = clean(formData.get("email"));
-    const phone = clean(formData.get("phone"));
-    const zip = clean(formData.get("zip"));
-    const year = clean(formData.get("year"));
-    const make = clean(formData.get("make"));
-    const model = clean(formData.get("model"));
-    const partsValue = clean(formData.get("partsValue"));
-    const interest = clean(formData.get("interest"));
-    const consent = clean(formData.get("consent"));
-
-    if (!name || !email || !phone || !zip || !year || !make || !model || !partsValue || !interest) {
-      return NextResponse.json(
-        { ok: false, error: "Please complete all required fields." },
-        { status: 400 }
-      );
-    }
-
-    if (consent !== "true") {
-      return NextResponse.json(
-        { ok: false, error: "Consent is required before submitting." },
-        { status: 400 }
-      );
-    }
-
-    const payload = new URLSearchParams();
-    payload.set("type", "insurance_quote");
-    payload.set("name", name);
-    payload.set("email", email);
-    payload.set("phone", phone);
-    payload.set("zip", zip);
-    payload.set("year", year);
-    payload.set("make", make);
-    payload.set("model", model);
-    payload.set("consent", "true");
-    payload.set("source", "ad-landing-protect-more-than-stock");
-
-    const upstream = await fetch(gasWebAppUrl, {
-      method: "POST",
-      body: payload,
-      cache: "no-store",
+    const result = await agentInterestRequest({
+      operation: action, key: createHash("sha256").update(token).digest("hex"),
+      reference: "APX-" + token.slice(0, 8).toUpperCase(),
+      source: ["home", "ad", "auto-review", "build-review"].includes(body.source) ? body.source : "website",
+      product, kind, details: data, resume: body.resume === true,
+      ...(action === "load" ? {} : { token }),
     });
-
-    const text = await upstream.text();
-    let data: any = null;
-
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = { ok: false, error: text || "Invalid Apps Script response." };
-    }
-
-    if (!upstream.ok || data?.ok !== true) {
-      return NextResponse.json(
-        { ok: false, error: data?.error || text || "Lead submission was rejected." },
-        { status: 502 }
-      );
-    }
-
-    await appendAdDetailsToLatestLead({
-      email: normalizeEmail(email),
-      phone: normalizePhone(phone),
-      year,
-      make,
-      model,
-      partsValue,
-      interest,
-    });
-
-    return NextResponse.json({ ok: true });
-  } catch (err: any) {
-    return NextResponse.json(
-      { ok: false, error: String(err?.message || err) },
-      { status: 500 }
-    );
+    if (result.issue) return response({ ok: false, error: result.issue }, 409);
+    return response({ ok: true, reference: result.reference, products: result.products, draft: result.draft, status: result.status });
+  } catch {
+    return response({ ok: false, error: "We could not confirm your request. Try again or call Apex at 844-398-2739." }, 503);
   }
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getStoredQuote } from "@/lib/quotes/persistentStore";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import { coverageStage, sameContact } from "@/lib/agentLifecycle";
 import { autoPolicyNumber, cleanSetupDetails, setupMissingInformation } from "@/lib/agentOnboarding";
@@ -59,19 +60,34 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: "Reopen this request before starting customer setup." }, { status: 409 });
     }
     if (action === "begin") {
-      const auto = selection.kind === "auto" ? setup.source : setup.autos
-        .filter((row) => coverageStage("auto", row.status) === "pipeline")
-        .sort((a, b) => Number(b.id) - Number(a.id))[0];
-      const build = selection.kind === "build" ? setup.source : setup.builds
-        .filter((row) => coverageStage("build", row.status) === "pipeline")
-        .sort((a, b) => Number(b.id) - Number(a.id))[0];
-      if (auto && coverageStage("auto", auto.status) === "pipeline") {
-        await agentUpdateLead(Number(auto.id), { status: "Onboarding", activityNote: "Customer setup started" });
+      const stage = coverageStage(selection.kind, setup.source.status);
+      if (stage === "active") return NextResponse.json({ ok: false, error: "This product is already active." }, { status: 409 });
+      const patch: Record<string, unknown> = { status: "Onboarding", activityNote: "Customer setup started" };
+      if (typeof body.quoteId === "string" && body.quoteId) {
+        const quote = await getStoredQuote(body.quoteId);
+        const expectedType = selection.kind === "auto" ? "AUTO_INSURANCE" : "MODIFIED_VEHICLE_PROTECTION";
+        if (!quote || quote.status !== "APPROVED" || quote.quoteType !== expectedType ||
+            quote.result.workflow?.lead?.kind !== selection.kind || quote.result.workflow.lead.id !== selection.id ||
+            !sameContact(setup.source, quote.customer)) {
+          return NextResponse.json({ ok: false, error: "Use an approved quote linked to this exact request." }, { status: 409 });
+        }
+        const fields = ["year", "make", "model"] as const;
+        const mismatch = fields.some((field) => {
+          const current = String(setup.source[field] || "").trim().toLowerCase();
+          return current && current !== quote.vehicle[field].trim().toLowerCase();
+        });
+        if (mismatch) return NextResponse.json({ ok: false, error: "The quoted vehicle does not match the selected request. Update the request first." }, { status: 409 });
+        Object.assign(patch, { year: quote.vehicle.year, make: quote.vehicle.make, model: quote.vehicle.model, activityNote: "Customer setup started with approved quote " + quote.quoteId });
+        if (selection.kind === "auto") {
+          patch.coverage = quote.result.coverage.type;
+        } else {
+          patch.tierInterest = quote.result.coverage.tier;
+          patch.deductible = quote.result.coverage.deductible;
+          if ("modifications" in quote.input) patch.partsValue = quote.input.modifications.partsValue;
+        }
       }
-      if (build && coverageStage("build", build.status) === "pipeline") {
-        await agentUpdateBuildReview(Number(build.id), { status: "Onboarding", activityNote: "Customer setup started" });
-      }
-      return NextResponse.json({ ok: true, path: `/agent/onboarding/${selection.kind}-${selection.id}` });
+      if (stage === "pipeline" || body.quoteId) await (selection.kind === "auto" ? agentUpdateLead : agentUpdateBuildReview)(selection.id, patch);
+      return NextResponse.json({ ok: true, path: "/agent/onboarding/" + selection.kind + "-" + selection.id });
     }
 
     const details = cleanSetupDetails(body.details);
@@ -92,10 +108,14 @@ export async function POST(request: Request) {
     }
     if (auto) {
       const cardVehicle = { year: details.year, make: details.make, model: details.model, vin: details.vin };
-      let cardVehicles: unknown[] = [];
+      let cardVehicles: Array<Record<string, string>> = [];
       try { const parsed = JSON.parse(String(auto.cardVehicles || "")); if (Array.isArray(parsed)) cardVehicles = parsed; } catch { /* No saved card vehicles yet. */ }
-      if (cardVehicles.length) cardVehicles[0] = { ...(cardVehicles[0] as object), ...cardVehicle };
-      else cardVehicles = [cardVehicle];
+      const matchedVehicle = cardVehicles.findIndex((vehicle) => vehicle && ((cardVehicle.vin && vehicle.vin === cardVehicle.vin) || (
+        vehicle.year === String(auto.year || "") && vehicle.make === String(auto.make || "") && vehicle.model === String(auto.model || "")
+      )));
+      if (matchedVehicle >= 0) cardVehicles[matchedVehicle] = { ...cardVehicles[matchedVehicle], ...cardVehicle };
+      else if (!cardVehicles.length) cardVehicles = [cardVehicle];
+      else return NextResponse.json({ ok: false, error: "The selected vehicle does not match the saved auto schedule. Review the VIN and existing vehicle details before saving." }, { status: 409 });
       const patch: Record<string, unknown> = {
         ...shared, year: details.year, make: details.make, model: details.model,
         coverage: details.coverage, monthlyPremium: details.monthlyPremium,
@@ -118,7 +138,7 @@ export async function POST(request: Request) {
       if (action === "activate") patch.status = "Active";
       await agentUpdateBuildReview(Number(build.id), patch);
     }
-    return NextResponse.json({ ok: true, activated: action === "activate", path: action === "activate" ? "/agent/customers" : undefined });
+    return NextResponse.json({ ok: true, activated: action === "activate", path: action === "activate" ? "/agent/customers/" + selection.kind + "-" + selection.id : undefined });
   } catch {
     return NextResponse.json({ ok: false, error: "Customer setup could not be saved. Refresh to check whether any changes were applied." }, { status: 503 });
   }

@@ -1,5 +1,8 @@
 "use client";
 
+import { useRequestLink } from "@/components/RequestReceipt";
+import { requestHref, INTEREST_LABELS } from "@/lib/interestIntake";
+
 import React, { useState } from "react";
 
 type StatusRow = {
@@ -11,6 +14,7 @@ type StatusRow = {
 };
 
 export default function StatusPage() {
+  const linked = useRequestLink();
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
@@ -45,6 +49,28 @@ export default function StatusPage() {
       setLoading(false);
     }
   }
+
+  if (linked.pending || linked.token) return (
+    <main className="mx-auto max-w-2xl px-4 py-12">
+      <h1 className="text-3xl font-bold">Request status</h1>
+      {linked.pending && <p className="mt-3" role="status">Loading request...</p>}
+      {linked.error && <p className="mt-3 text-red-800" role="alert">{linked.error}</p>}
+      {linked.result && <>
+        <p className="mt-3">Reference: <strong>{linked.result.reference}</strong></p>
+        <div className="mt-5 grid gap-3">
+          {linked.result.products.map((kind) => {
+            const row = linked.result?.status?.[kind];
+            return <section key={kind} className="rounded-lg border border-slate-300 p-4">
+              <h2 className="font-bold">{INTEREST_LABELS[kind]}</h2>
+              <p className="mt-1 text-sm">{row?.status || "Received"}</p>
+              {row?.canContinue ? <a className="mt-2 inline-block font-semibold text-blue-800 underline" href={requestHref(kind === "auto" ? "/quote" : "/build-review", linked.token)}>Continue review</a> : <p className="mt-2 text-sm">Contact Apex if you need to add or change details.</p>}
+            </section>;
+          })}
+        </div>
+      </>}
+      <p className="mt-5 text-sm">Questions? <a href="tel:+18443982739" className="text-blue-800 underline">Call Apex at 844-398-2739</a>.</p>
+    </main>
+  );
 
   return (
     <main className="min-h-screen bg-[#f4f8ff] text-slate-950">

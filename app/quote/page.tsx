@@ -58,6 +58,7 @@ export default function QuotePage() {
 
           <div className="relative">
             <QuoteForm />
+            <p className="mt-4 text-sm text-blue-100">Not ready for the full review? <Link className="font-semibold underline" href="/#request-a-quote">Ask an agent to reach out</Link>.</p>
           </div>
         </div>
       </section>

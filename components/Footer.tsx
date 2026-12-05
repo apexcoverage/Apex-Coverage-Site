@@ -30,8 +30,8 @@ export default function Footer() {
           <div className="font-black text-white">Coverage</div>
           <ul className="mt-3 space-y-2 text-sm">
             <li>
-              <Link href="/protect-more-than-stock" className="hover:text-white">
-                Get My Quote
+              <Link href="/#request-a-quote" className="hover:text-white">
+                Request a Quote
               </Link>
             </li>
             <li>

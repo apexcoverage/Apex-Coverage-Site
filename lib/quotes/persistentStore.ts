@@ -35,13 +35,16 @@ function vehicleFromInput(quoteType: QuoteType, input: QuoteInput) {
   return { year: "", make: "", model: "", trim: "", vin: "", mileage: "", titleStatus: "" };
 }
 
-export async function listStoredQuotes(search = "") {
+export async function listStoredQuotes(search = "", reviewOnly = false, page = 1, pageSize = 30) {
+  const offset = (page - 1) * pageSize;
   const sql = database();
-  if (!sql) return listQuotes(search);
+  if (!sql) return listQuotes(search).filter((quote) => !reviewOnly || quote.status === "NEEDS_REVIEW").slice(offset, offset + pageSize + 1);
   await ensureSchema();
-  const rows = await sql.query("SELECT record FROM apex_quotes ORDER BY created_at DESC LIMIT 200") as Array<{ record: SavedQuoteRecord }>;
-  const normalized = search.trim().toLowerCase();
-  return rows.map((row) => row.record).filter((quote) => !normalized || JSON.stringify(quote).toLowerCase().includes(normalized));
+  const rows = await sql.query(
+    "SELECT record FROM apex_quotes WHERE strpos(lower(record::text), $1) > 0 AND (NOT $2::boolean OR record->>'status' = 'NEEDS_REVIEW') ORDER BY created_at DESC, quote_id DESC LIMIT $3 OFFSET $4",
+    [search.trim().toLowerCase(), reviewOnly, pageSize + 1, offset]
+  ) as Array<{ record: SavedQuoteRecord }>;
+  return rows.map((row) => row.record);
 }
 
 export async function getStoredQuote(quoteId: string) {

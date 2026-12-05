@@ -28,13 +28,17 @@ export default function QuotesDashboard({
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const canReview = currentUser.role === "ADMIN" || currentUser.role === "MANAGER";
 
-  async function loadQuotes() {
+  async function loadQuotes(nextPage = 1, needsReview = reviewOnly) {
     setLoading(true);
     setError("");
     try {
       const res = await fetch(
-        `/api/internal/quotes?search=${encodeURIComponent(search)}`,
+        `/api/internal/quotes?search=${encodeURIComponent(search)}&page=${nextPage}&queue=${needsReview ? "review" : "all"}`,
         { cache: "no-store" }
       );
       if (res.status === 401) {
@@ -44,6 +48,9 @@ export default function QuotesDashboard({
       const data = await readJsonResponse(res);
       if (!data.ok) throw new Error(data.error || "Could not load quotes.");
       setQuotes(data.quotes || []);
+      setPage(data.page || nextPage);
+      setHasMore(data.hasMore === true);
+      setReviewOnly(needsReview);
     } catch (err: any) {
       setError(err.message || "Could not load quotes.");
     } finally {
@@ -162,13 +169,17 @@ export default function QuotesDashboard({
           </label>
           <button
             type="button"
-            onClick={loadQuotes}
+            onClick={() => loadQuotes()}
             className="apex-agent-button-secondary px-4 py-2 text-sm"
           >
             Search
           </button>
         </section>
 
+        {canReview && <div className="mb-4 flex gap-2" aria-label="Quote views">
+          <button type="button" disabled={loading} aria-pressed={!reviewOnly} onClick={() => loadQuotes(1, false)} className={!reviewOnly ? "apex-agent-button-primary px-3 py-2" : "apex-agent-button-secondary px-3 py-2"}>All quotes</button>
+          <button type="button" disabled={loading} aria-pressed={reviewOnly} onClick={() => loadQuotes(1, true)} className={reviewOnly ? "apex-agent-button-primary px-3 py-2" : "apex-agent-button-secondary px-3 py-2"}>Manager review queue</button>
+        </div>}
         {error && (
           <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             {error}
@@ -244,6 +255,11 @@ export default function QuotesDashboard({
             </tbody>
           </table>
         </div>
+        <nav className="mt-4 flex items-center gap-3 text-sm" aria-label="Quote pages">
+          <button type="button" className="apex-agent-button-secondary px-3 py-2 disabled:opacity-50" disabled={page === 1 || loading} onClick={() => loadQuotes(page - 1)}>Previous</button>
+          <span className="text-slate-100">Page {page}</span>
+          <button type="button" className="apex-agent-button-secondary px-3 py-2 disabled:opacity-50" disabled={!hasMore || loading} onClick={() => loadQuotes(page + 1)}>Next</button>
+        </nav>
       </div>
     </main>
   );

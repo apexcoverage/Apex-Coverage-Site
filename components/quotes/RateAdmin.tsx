@@ -12,6 +12,7 @@ type ApiResponse = {
   ok: boolean;
   config?: RateConfig;
   canManage?: boolean;
+  defaults?: RateConfig;
   error?: string;
 };
 
@@ -27,6 +28,11 @@ function cloneConfig(config: RateConfig): RateConfig {
 export default function RateAdmin({ currentUser }: { currentUser: EmployeeUser }) {
   const router = useRouter();
   const [config, setConfig] = useState<RateConfig | null>(null);
+  const [defaults, setDefaults] = useState<RateConfig | null>(null);
+  const [baseUpdatedAt, setBaseUpdatedAt] = useState("");
+  const [quoteId, setQuoteId] = useState("");
+  const [preview, setPreview] = useState<{ draft: RateConfig; before: { monthly: string; status: string }; after: { monthly: string; status: string } }>();
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [canManage, setCanManage] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState("");
@@ -45,6 +51,8 @@ export default function RateAdmin({ currentUser }: { currentUser: EmployeeUser }
       const data: ApiResponse = await readJsonResponse(res);
       if (!data.ok || !data.config) throw new Error(data.error || "Could not load rate matrix.");
       setConfig(data.config);
+      setBaseUpdatedAt(data.config.updatedAt);
+      setDefaults(data.defaults || null);
       setCanManage(!!data.canManage);
     } catch (err: any) {
       setError(err.message || "Could not load rate matrix.");
@@ -59,6 +67,8 @@ export default function RateAdmin({ currentUser }: { currentUser: EmployeeUser }
   }, []);
 
   function updateConfig(updater: (draft: RateConfig) => void) {
+    setConfirmPublish(false);
+    setPreview(undefined);
     setConfig((prev) => {
       if (!prev) return prev;
       const draft = cloneConfig(prev);
@@ -67,21 +77,40 @@ export default function RateAdmin({ currentUser }: { currentUser: EmployeeUser }
     });
   }
 
-  async function saveConfig(reset = false) {
-    if (!config) return;
-    setSaving(reset ? "reset" : "save");
+  async function previewDraft() {
+    if (!config || !quoteId.trim()) return;
+    setSaving("preview");
+    setError("");
+    setPreview(undefined);
+    setConfirmPublish(false);
+    try {
+      const res = await fetch("/api/internal/quote-rates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config, quoteId: quoteId.trim().toUpperCase() }) });
+      const data = await readJsonResponse(res);
+      if (!res.ok || !data.ok) throw new Error(data.error || "Could not preview draft.");
+      setPreview({ draft: config, before: data.before, after: data.after });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not preview draft.");
+    } finally { setSaving(""); }
+  }
+
+  async function saveConfig() {
+    if (!config || !confirmPublish || preview?.draft !== config) return;
+    setSaving("save");
     setError("");
     setMessage("");
     try {
       const res = await fetch("/api/internal/quote-rates", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(reset ? { reset: true } : { config }),
+        body: JSON.stringify({ publish: true, baseUpdatedAt, config }),
       });
       const data: ApiResponse = await readJsonResponse(res);
       if (!data.ok || !data.config) throw new Error(data.error || "Could not save rate matrix.");
       setConfig(data.config);
-      setMessage(reset ? "Matrix reset to system defaults." : "Matrix version saved.");
+      setBaseUpdatedAt(data.config.updatedAt);
+      setPreview(undefined);
+      setConfirmPublish(false);
+      setMessage("New matrix version published.");
     } catch (err: any) {
       setError(err.message || "Could not save rate matrix.");
     } finally {
@@ -126,19 +155,19 @@ export default function RateAdmin({ currentUser }: { currentUser: EmployeeUser }
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={!canManage || !!saving}
-              onClick={() => saveConfig(false)}
+              disabled={!canManage || !!saving || preview?.draft !== config || !confirmPublish}
+              onClick={() => saveConfig()}
               className="apex-agent-button-primary px-4 py-2 text-sm disabled:opacity-50"
             >
-              {saving === "save" ? "Saving..." : "Save Matrix"}
+              {saving === "save" ? "Publishing..." : "Publish Matrix"}
             </button>
             <button
               type="button"
-              disabled={!canManage || !!saving}
-              onClick={() => saveConfig(true)}
+              disabled={!canManage || !!saving || !defaults}
+              onClick={() => { if (defaults) { setConfig(cloneConfig(defaults)); setPreview(undefined); setConfirmPublish(false); } }}
               className="apex-agent-button-secondary px-4 py-2 text-sm disabled:opacity-50"
             >
-              {saving === "reset" ? "Resetting..." : "Reset Defaults"}
+              Load defaults into draft
             </button>
           </div>
         </header>
@@ -161,6 +190,18 @@ export default function RateAdmin({ currentUser }: { currentUser: EmployeeUser }
           </div>
         )}
 
+        {canManage && <div className="mb-5 rounded-lg bg-white p-4 text-slate-950">
+          <h2 className="font-bold">Compare draft with active rates</h2>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <label className="text-sm">Saved quote ID<input value={quoteId} placeholder="APX-2026-000001" onChange={(event) => { setQuoteId(event.target.value); setPreview(undefined); setConfirmPublish(false); }} className="apex-agent-input mt-1 block px-3 py-2" /></label>
+            <button type="button" onClick={previewDraft} disabled={!!saving || !quoteId.trim()} className="apex-agent-button-secondary px-3 py-2 text-sm">Preview sample</button>
+          </div>
+          {preview?.draft === config && <div className="mt-3 text-sm" role="status">
+            <p>Active: {preview.before.monthly || "Unavailable"} ({preview.before.status.replaceAll("_", " ")})</p>
+            <p>Draft: {preview.after.monthly || "Unavailable"} ({preview.after.status.replaceAll("_", " ")})</p>
+            <label className="mt-3 flex items-center gap-2"><input type="checkbox" checked={confirmPublish} onChange={(event) => setConfirmPublish(event.target.checked)} />Apply this draft to future quotes</label>
+          </div>}
+        </div>}
         <section className="grid gap-5 lg:grid-cols-2">
           <Panel title="Matrix Versions">
             <div className="grid gap-4 md:grid-cols-2">

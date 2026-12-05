@@ -120,14 +120,15 @@ export default function ProtectMoreThanStockPage() {
                 href="#start-quote"
                 className="inline-flex justify-center rounded-lg bg-blue-600 px-6 py-4 text-sm font-black text-white shadow-[0_18px_45px_rgba(37,99,235,.35)] hover:bg-blue-500"
               >
-                See If My Build Qualifies
+                Request a Quote
               </a>
               <Link
                 href="/build-review"
                 className="inline-flex justify-center rounded-lg border border-white/25 bg-white/10 px-6 py-4 text-sm font-black text-white backdrop-blur hover:bg-white/15"
               >
-                Protect My Build
+                Start Full Build Review
               </Link>
+              <Link href="/quote" className="self-center px-2 py-3 text-sm font-semibold text-blue-100 underline">Auto coverage only?</Link>
             </div>
 
             <div className="mt-9 grid gap-3 md:grid-cols-3">
@@ -197,7 +198,7 @@ export default function ProtectMoreThanStockPage() {
         <div className="mx-auto grid max-w-7xl gap-10 px-4 py-16 lg:grid-cols-[.9fr_1.1fr] lg:items-center">
           <div>
             <p className="text-xs font-black uppercase tracking-[0.28em] text-blue-600">
-              What happens when something breaks?
+              What happens after a loss?
             </p>
             <h2 className="mt-3 text-3xl font-black leading-tight md:text-5xl">
               Your upgrades should not disappear when it matters.
@@ -209,7 +210,7 @@ export default function ProtectMoreThanStockPage() {
               of being treated like invisible extras.
             </p>
             <p className="mt-4 text-sm leading-6 text-slate-500">
-              Coverage, eligibility, valuation, deductibles, exclusions, and
+              A part failing on its own is not automatically a covered loss. For a loss the terms cover, Apex reviews the approved parts, documentation, and applicable deductible before determining any payment. Coverage, eligibility, valuation, deductibles, exclusions, and
               claim handling are controlled by the final policy terms. Apex will
               not promise a payout before the vehicle, documents, and claim are
               reviewed.
@@ -249,7 +250,7 @@ export default function ProtectMoreThanStockPage() {
               Plans can start as low as $15/month.
             </h2>
             <p className="mt-5 text-base leading-7 text-blue-50/82">
-              Final pricing depends on the actual vehicle and build. The quick
+              $15/month is a starting price, not a quote. Simpler, lower-value builds may be closer to the starting point; an agent will confirm actual eligibility and pricing. The quick
               form helps Apex understand what you drive, what you have added,
               and which path makes the most sense before you spend time on a
               full review.
@@ -406,7 +407,7 @@ export default function ProtectMoreThanStockPage() {
             </div>
           </div>
 
-          <AdLeadForm />
+          <AdLeadForm source="ad" />
         </div>
       </section>
     </main>

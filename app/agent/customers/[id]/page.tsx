@@ -1,5 +1,7 @@
 "use client";
 
+import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
+
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
@@ -545,6 +547,9 @@ export default function CustomerProfilePage() {
   const [editingContact, setEditingContact] = useState(false);
   const [editingAuto, setEditingAuto] = useState(false);
   const [editingBuildId, setEditingBuildId] = useState<number | null>(null);
+  const [selectedBuildId, setSelectedBuildId] = useState<number>();
+  const [selectedAutoId, setSelectedAutoId] = useState<number>();
+  const [profileNotice, setProfileNotice] = useState("");
   const [contactForm, setContactForm] = useState<ContactForm>(emptyContactForm());
   const [autoForm, setAutoForm] = useState<AutoForm>(autoFormFromRecord());
   const [buildForm, setBuildForm] = useState<BuildForm>(buildFormFromRecord());
@@ -575,13 +580,13 @@ export default function CustomerProfilePage() {
     const key = contactKey(seed);
     const matchedAutos = autoLeads.filter((lead) => contactKey(lead) === key);
     const matchedBuilds = buildReviews.filter((review) => contactKey(review) === key);
-    const auto =
-      matchedAutos.find((lead) => (lead.status || "") === "Won") ||
-      matchedAutos[0];
-    const activeBuilds = matchedBuilds.filter(
-      (review) => (review.status || "") === "Active"
-    );
-    const primaryBuild = activeBuilds[0] || matchedBuilds[0];
+    // Keep billing on the original auto record when agents browse other coverage records.
+    const billingAuto = matchedAutos.find((lead) => (lead.status || "") === "Won") || matchedAutos[0];
+    const billingBuild = matchedBuilds.find((review) => (review.status || "") === "Active") || matchedBuilds[0];
+    const billingDisplay = (billingAuto?.addressLine1 ? billingAuto : billingBuild?.addressLine1 ? billingBuild : billingAuto || billingBuild) || seed;
+    const auto = matchedAutos.find((row) => row.id === selectedAutoId) || seedAuto || matchedAutos.find((row) => isCoverageCustomer("auto", row)) || matchedAutos[0];
+    const activeBuilds = matchedBuilds.filter((row) => isCoverageCustomer("build", row));
+    const primaryBuild = matchedBuilds.find((row) => row.id === selectedBuildId) || seedBuild || activeBuilds[0] || matchedBuilds[0];
     const display = (auto?.addressLine1 ? auto : primaryBuild?.addressLine1 ? primaryBuild : auto || primaryBuild) || seed;
 
     return {
@@ -589,12 +594,14 @@ export default function CustomerProfilePage() {
       auto,
       autos: matchedAutos,
       builds: matchedBuilds,
+      billingAuto,
+      billingDisplay,
       activeBuilds,
       primaryBuild,
-      hasAuto: !!auto && (auto.status || "") === "Won",
+      hasAuto: !!auto && isCoverageCustomer("auto", auto),
       hasBuild: activeBuilds.length > 0,
     };
-  }, [autoLeads, buildReviews, parsedRoute.id, parsedRoute.kind]);
+  }, [autoLeads, buildReviews, parsedRoute.id, parsedRoute.kind, selectedAutoId, selectedBuildId]);
 
   const activityItems = useMemo(() => {
     if (!profile) return [];
@@ -615,7 +622,7 @@ export default function CustomerProfilePage() {
       ? "Build Coverage"
       : "Auto Coverage";
 
-  const billingMeta = getBillingStatusMeta(profile?.auto?.billingStatus);
+  const billingMeta = getBillingStatusMeta(profile?.billingAuto?.billingStatus);
 
   async function loadProfile() {
     try {
@@ -684,15 +691,15 @@ export default function CustomerProfilePage() {
   }, [routeId]);
 
   useEffect(() => {
-    if (!profile?.auto?.id) {
+    if (!profile?.billingAuto?.id) {
       setPaymentHistoryRows([]);
       return;
     }
 
-    loadPaymentHistory(profile.auto.id).catch((err) => {
+    loadPaymentHistory(profile.billingAuto.id).catch((err) => {
       console.error("Failed to load payment history", err);
     });
-  }, [profile?.auto?.id]);
+  }, [profile?.billingAuto?.id]);
 
   useEffect(() => {
     const paid = searchParams.get("paid");
@@ -801,6 +808,7 @@ export default function CustomerProfilePage() {
     try {
       await updateAuto(profile.auto.id, {
         ...autoForm,
+        status: autoForm.status === profile.auto.status ? undefined : autoForm.status,
         vehicles: serializeCardVehicles(autoForm.cardVehicles),
         cardVehicles: JSON.stringify(autoForm.cardVehicles),
         activityNote: "Auto policy details updated",
@@ -826,6 +834,7 @@ export default function CustomerProfilePage() {
     try {
       await updateBuild(editingBuildId, {
         ...buildForm,
+        status: buildForm.status === profile?.primaryBuild?.status ? undefined : buildForm.status,
         activityNote: "Build coverage details updated",
       });
       setEditingBuildId(null);
@@ -838,74 +847,41 @@ export default function CustomerProfilePage() {
     }
   }
 
-  async function addAutoCoverage() {
+  async function manageInterest(kind: "auto" | "build") {
     if (!profile) return;
-    setSaving("add-auto");
-
+    setSaving("add-" + kind);
+    setProfileNotice("");
     try {
-      const existingAuto = profile.autos[0];
-
-      if (existingAuto) {
-        await updateAuto(existingAuto.id, { status: "Onboarding", activityNote: "Auto customer setup started from profile" });
-        router.push(`/agent/onboarding/auto-${existingAuto.id}`);
-      } else if (profile.primaryBuild) {
-        const res = await fetch("/api/agent/cross-coverage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            direction: "auto-from-build",
-            buildReviewId: profile.primaryBuild.id,
-          }),
-        });
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || "Could not add auto coverage");
-        if (!Number.isInteger(Number(data.id))) throw new Error("Auto request was added, but its record number was not returned. Refresh the customer profile.");
-        await updateAuto(Number(data.id), { status: "Onboarding", activityNote: "Auto customer setup started from profile" });
-        router.push(`/agent/onboarding/auto-${data.id}`);
+      const existing = kind === "auto" ? profile.auto : profile.primaryBuild;
+      if (existing) {
+        const stage = coverageStage(kind, existing.status);
+        if (stage === "closed") throw new Error("This request is closed. Review it in the Closed pipeline before restarting setup.");
+        if (stage === "active") return;
+        if (stage === "onboarding") {
+          router.push("/agent/onboarding/" + kind + "-" + existing.id);
+          return;
+        }
+        const response = await fetch("/api/agent/onboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, id: existing.id, action: "begin" }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) throw new Error(data.error || "Could not start customer setup.");
+        router.push(data.path);
+        return;
       }
-
+      const source = kind === "auto" ? profile.primaryBuild : profile.auto;
+      if (!source) throw new Error("Select a coverage record first.");
+      const body = kind === "auto"
+        ? { direction: "auto-from-build", buildReviewId: source.id }
+        : { direction: "build-from-auto", autoLeadId: source.id };
+      const response = await fetch("/api/agent/cross-coverage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) throw new Error(data.error || "Could not add interest.");
+      if (kind === "auto") setSelectedAutoId(Number(data.id));
+      else setSelectedBuildId(Number(data.id));
       await loadProfile();
-    } catch (err: any) {
-      console.error(err);
-      alert(err.message || "Could not add auto coverage.");
-    } finally {
-      setSaving(null);
-    }
-  }
-
-  async function addBuildCoverage() {
-    if (!profile?.auto) return;
-    setSaving("add-build");
-
-    try {
-      const existingBuild = profile.builds[0];
-
-      if (existingBuild) {
-        await updateBuild(existingBuild.id, { status: "Onboarding", activityNote: "Build customer setup started from profile" });
-        router.push(`/agent/onboarding/build-${existingBuild.id}`);
-      } else {
-        const res = await fetch("/api/agent/cross-coverage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            direction: "build-from-auto",
-            autoLeadId: profile.auto.id,
-          }),
-        });
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || "Could not add build coverage");
-        if (!Number.isInteger(Number(data.id))) throw new Error("Build request was added, but its record number was not returned. Refresh the customer profile.");
-        await updateBuild(Number(data.id), { status: "Onboarding", activityNote: "Build customer setup started from profile" });
-        router.push(`/agent/onboarding/build-${data.id}`);
-      }
-
-      await loadProfile();
-    } catch (err: any) {
-      console.error(err);
-      alert(err.message || "Could not add build coverage.");
-    } finally {
-      setSaving(null);
-    }
+      setProfileNotice("Interest added to the pipeline. No coverage was activated.");
+    } catch (cause) {
+      setProfileNotice(cause instanceof Error ? cause.message : "Could not update coverage interest.");
+    } finally { setSaving(null); }
   }
 
   async function deactivateAuto() {
@@ -976,11 +952,11 @@ export default function CustomerProfilePage() {
     description?: string;
     chargeType?: string;
   }) {
-    if (!profile?.auto) return;
+    if (!profile?.billingAuto) return;
 
     try {
       setBillingActionLoading(true);
-      const auto = profile.auto;
+      const auto = profile.billingAuto;
 
       const res = await fetch("/api/stripe/checkout", {
         method: "POST",
@@ -1014,7 +990,7 @@ export default function CustomerProfilePage() {
   }
 
   async function collectFirstPayment() {
-    const premium = String(profile?.auto?.monthlyPremium || "").trim();
+    const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
     if (!premium) {
       alert("Set the monthly premium before collecting payment.");
       return;
@@ -1023,13 +999,13 @@ export default function CustomerProfilePage() {
     await beginStripeCheckout({
       mode: "payment",
       amount: Math.round(Number(premium.replace(/[$,\s]/g, "")) * 100),
-      description: `First payment for ${profile?.display.name || "customer"}`,
+      description: `First payment for ${profile?.billingDisplay.name || "customer"}`,
       chargeType: "first_payment",
     });
   }
 
   async function startMonthlyBilling() {
-    const premium = String(profile?.auto?.monthlyPremium || "").trim();
+    const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
     if (!premium) {
       alert("Set the monthly premium before starting billing.");
       return;
@@ -1038,7 +1014,7 @@ export default function CustomerProfilePage() {
     await beginStripeCheckout({
       mode: "subscription",
       monthlyPremium: premium,
-      description: `Monthly billing for ${profile?.display.name || "customer"}`,
+      description: `Monthly billing for ${profile?.billingDisplay.name || "customer"}`,
       chargeType: "subscription_setup",
     });
   }
@@ -1056,7 +1032,7 @@ export default function CustomerProfilePage() {
     }
 
     const confirmed = window.confirm(
-      `Charge ${profile?.display.name || "this customer"} ${formatCentsForDisplay(
+      `Charge ${profile?.billingDisplay.name || "this customer"} ${formatCentsForDisplay(
         amountCents
       )} as a one-time payment?`
     );
@@ -1065,13 +1041,13 @@ export default function CustomerProfilePage() {
     await beginStripeCheckout({
       mode: "payment",
       amount: amountCents,
-      description: `One-time charge for ${profile?.display.name || "customer"}`,
+      description: `One-time charge for ${profile?.billingDisplay.name || "customer"}`,
       chargeType: "manual_one_time",
     });
   }
 
   async function updateCard() {
-    const auto = profile?.auto;
+    const auto = profile?.billingAuto;
     if (!auto?.stripeCustomerId) {
       alert("Start billing first before updating the card on file.");
       return;
@@ -1101,7 +1077,7 @@ export default function CustomerProfilePage() {
   }
 
   async function cancelSubscription() {
-    const auto = profile?.auto;
+    const auto = profile?.billingAuto;
     if (!auto?.stripeSubscriptionId) {
       alert("This customer does not have an active Stripe subscription to cancel.");
       return;
@@ -1137,7 +1113,7 @@ export default function CustomerProfilePage() {
   }
 
   async function syncStripePayments() {
-    const auto = profile?.auto;
+    const auto = profile?.billingAuto;
     if (!auto) return;
 
     if (!auto.stripeCustomerId && !auto.stripeSubscriptionId) {
@@ -1197,8 +1173,7 @@ export default function CustomerProfilePage() {
 
   async function generateAutoCoveragePacket() {
     const auto = profile?.auto;
-    if (!auto) return;
-    if (!checkDocumentDetails(auto)) return;
+    if (!auto || !isCoverageCustomer("auto", auto) || !checkDocumentDetails(auto)) return;
 
     try {
       setSaving("auto-document");
@@ -1219,8 +1194,7 @@ export default function CustomerProfilePage() {
 
   async function sendAutoCoveragePdf() {
     const auto = profile?.auto;
-    if (!auto) return;
-    if (!checkDocumentDetails(auto)) return;
+    if (!auto || !isCoverageCustomer("auto", auto) || !checkDocumentDetails(auto)) return;
     if (!auto.email) {
       alert("Add a customer email before sending the auto coverage PDF.");
       return;
@@ -1244,8 +1218,7 @@ export default function CustomerProfilePage() {
 
   async function previewAutoCoveragePdf() {
     const auto = profile?.auto;
-    if (!auto) return;
-    if (!checkDocumentDetails(auto)) return;
+    if (!auto || !isCoverageCustomer("auto", auto) || !checkDocumentDetails(auto)) return;
     try {
       setSaving("auto-pdf-preview");
       await downloadCoveragePdfPreview(
@@ -1261,8 +1234,7 @@ export default function CustomerProfilePage() {
 
   async function generateBuildProtectionPacket() {
     const build = profile?.primaryBuild;
-    if (!build) return;
-    if (!checkDocumentDetails(build)) return;
+    if (!build || !isCoverageCustomer("build", build) || !checkDocumentDetails(build)) return;
 
     try {
       setSaving("build-document");
@@ -1284,8 +1256,7 @@ export default function CustomerProfilePage() {
 
   async function sendBuildProtectionPdf() {
     const build = profile?.primaryBuild;
-    if (!build) return;
-    if (!checkDocumentDetails(build)) return;
+    if (!build || !isCoverageCustomer("build", build) || !checkDocumentDetails(build)) return;
     if (!build.email) {
       alert("Add a customer email before sending the build protection PDF.");
       return;
@@ -1309,8 +1280,7 @@ export default function CustomerProfilePage() {
 
   async function previewBuildProtectionPdf() {
     const build = profile?.primaryBuild;
-    if (!build) return;
-    if (!checkDocumentDetails(build)) return;
+    if (!build || !isCoverageCustomer("build", build) || !checkDocumentDetails(build)) return;
     try {
       setSaving("build-pdf-preview");
       await downloadCoveragePdfPreview(
@@ -1345,6 +1315,7 @@ export default function CustomerProfilePage() {
   }
 
   const auto = profile.auto;
+  const billingAuto = profile.billingAuto;
   const primaryBuild = profile.primaryBuild;
   const display = profile.display;
   const autoVehicleLines = auto ? parseCardVehicles(auto).map((vehicle) =>
@@ -1368,7 +1339,7 @@ export default function CustomerProfilePage() {
             <button className="btn-secondary" onClick={addNote} disabled={saving === "note"}>
               Add Note
             </button>
-            {auto && (
+            {profile.hasAuto && auto && (
               <button
                 className="btn-secondary"
                 onClick={generateAutoCoveragePacket}
@@ -1377,7 +1348,7 @@ export default function CustomerProfilePage() {
                 {saving === "auto-document" ? "Generating..." : "Generate Auto Declarations"}
               </button>
             )}
-            {primaryBuild && (
+            {primaryBuild && isCoverageCustomer("build", primaryBuild) && (
               <button
                 className="btn-secondary"
                 onClick={generateBuildProtectionPacket}
@@ -1408,6 +1379,17 @@ export default function CustomerProfilePage() {
           </section>
         )}
 
+        {profileNotice && <p className="card card-body" role="status">{profileNotice}</p>}
+        <section className="card card-body">
+          <h2>Next action</h2>
+          <p className="subtitle">{!completeMailingAddress(display) ? "Complete the mailing address before generating documents." : "Review the selected coverage and its documents."}</p>
+          <nav className="card-actions" aria-label="Profile sections">
+            <a className="link-button" href="#profile-coverage">Coverage</a>
+            <a className="link-button" href="#profile-documents">Documents</a>
+            <a className="link-button" href="#profile-billing">Billing</a>
+            <a className="link-button" href="#profile-activity">Activity</a>
+          </nav>
+        </section>
         {editingContact && (
           <section className="card">
             <div className="card-header">
@@ -1455,7 +1437,7 @@ export default function CustomerProfilePage() {
             </div>
           </section>
 
-          <section className="card">
+          <section className="card" id="profile-documents">
             <div className="card-header">
               <h2>Coverage Documents</h2>
               <p className="subtitle">
@@ -1557,7 +1539,7 @@ export default function CustomerProfilePage() {
               </CardActions>
             </section>
 
-            <section className="card">
+            <section className="card" id="profile-coverage">
               <div className="card-header">
                 <h2>Coverage Controls</h2>
               </div>
@@ -1567,13 +1549,13 @@ export default function CustomerProfilePage() {
                     Deactivate Auto Coverage
                   </button>
                 ) : (
-                  <button className="btn-primary" onClick={addAutoCoverage} disabled={saving === "add-auto"}>
-                    {profile.autos[0] ? "Set Up Auto Coverage" : "Add Auto Coverage"}
+                  <button className="btn-primary" onClick={() => manageInterest("auto")} disabled={saving === "add-auto"}>
+                    {profile.auto ? "Open Auto Setup" : "Add Auto Interest"}
                   </button>
                 )}
 
-                {profile.hasBuild ? (
-                  primaryBuild && (
+                {primaryBuild && isCoverageCustomer("build", primaryBuild) ? (
+                  (
                     <button className="btn-outline" onClick={() => deactivateBuild(primaryBuild)}>
                       Deactivate Build Coverage
                     </button>
@@ -1581,10 +1563,10 @@ export default function CustomerProfilePage() {
                 ) : (
                   <button
                     className="btn-primary"
-                    onClick={addBuildCoverage}
+                    onClick={() => manageInterest("build")}
                     disabled={!auto || saving === "add-build"}
                   >
-                    {profile.builds[0] ? "Set Up Build Coverage" : "Add Build Coverage"}
+                    {primaryBuild ? "Open Build Setup" : "Add Build Interest"}
                   </button>
                 )}
 
@@ -1600,6 +1582,8 @@ export default function CustomerProfilePage() {
             <div className="card-header card-header-with-actions">
               <div>
                 <h2>Auto Policy</h2>
+                {profile.autos.length > 1 && <label className="meta-text">Auto record <select value={auto?.id} onChange={(event) => { setEditingAuto(false); setSelectedAutoId(Number(event.target.value)); }}>{profile.autos.map((row) => <option key={row.id} value={row.id}>{vehicleLabel(row) || "Vehicle not listed"} · {row.status}</option>)}</select></label>}
+                {billingAuto && billingAuto.id !== auto?.id && <p className="meta-text">Billing &amp; Payments still uses {vehicleLabel(billingAuto) || "the original auto record"}.</p>}
                 <p className="subtitle">Policy, vehicle, premium, and billing setup.</p>
               </div>
               {auto && (
@@ -1693,12 +1677,13 @@ export default function CustomerProfilePage() {
             )}
           </section>
 
-          {auto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
+          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
 
           <section className="card">
             <div className="card-header card-header-with-actions">
               <div>
                 <h2>Build Coverage</h2>
+                {profile.builds.length > 1 && <label className="meta-text">Build record <select value={primaryBuild?.id} onChange={(event) => { setEditingBuildId(null); setSelectedBuildId(Number(event.target.value)); }}>{profile.builds.map((row) => <option key={row.id} value={row.id}>{vehicleLabel(row) || "Vehicle not listed"} · {row.status}</option>)}</select></label>}
                 <p className="subtitle">Modified vehicle protection details and review notes.</p>
               </div>
               {primaryBuild && (
@@ -1772,13 +1757,13 @@ export default function CustomerProfilePage() {
             )}
           </section>
 
-          <section className="card">
+          <section className="card" id="profile-billing">
             <div className="card-header card-header-with-actions">
               <div>
                 <h2>Billing & Payments</h2>
                 <p className="subtitle">Stripe billing belongs to the auto policy record.</p>
               </div>
-              {auto && (
+              {billingAuto && (
                 <div className="card-actions">
                   <button className="btn-primary" onClick={collectFirstPayment} disabled={billingActionLoading}>
                     {billingActionLoading ? "Working..." : "Collect First Payment"}
@@ -1798,7 +1783,7 @@ export default function CustomerProfilePage() {
                 </div>
               )}
             </div>
-            {!auto ? (
+            {!billingAuto ? (
               <div className="card-body empty-state">
                 Add auto coverage before using billing tools.
               </div>
@@ -1808,16 +1793,16 @@ export default function CustomerProfilePage() {
                   <Details
                     rows={[
                       ["Billing Status", billingMeta.label],
-                      ["Monthly Premium", formatCurrency(auto.monthlyPremium)],
-                      ["Stripe Mode", auto.stripeMode || "-"],
-                      ["Last Invoice Status", auto.lastInvoiceStatus || "-"],
-                      ["Last Payment Date", formatDateTime(auto.lastPaymentDate)],
+                      ["Monthly Premium", formatCurrency(billingAuto.monthlyPremium)],
+                      ["Stripe Mode", billingAuto.stripeMode || "-"],
+                      ["Last Invoice Status", billingAuto.lastInvoiceStatus || "-"],
+                      ["Last Payment Date", formatDateTime(billingAuto.lastPaymentDate)],
                     ]}
                   />
                   <div className="payment-method">
                     <h3>Stripe Record</h3>
-                    <p className="mono-text">Customer: {auto.stripeCustomerId || "-"}</p>
-                    <p className="mono-text">Subscription: {auto.stripeSubscriptionId || "-"}</p>
+                    <p className="mono-text">Customer: {billingAuto.stripeCustomerId || "-"}</p>
+                    <p className="mono-text">Subscription: {billingAuto.stripeSubscriptionId || "-"}</p>
                     <button className="link-button" onClick={updateCard} disabled={billingActionLoading}>
                       Update card on file
                     </button>
@@ -1828,7 +1813,7 @@ export default function CustomerProfilePage() {
             )}
           </section>
 
-          <section className="card">
+          <section className="card" id="profile-activity">
             <div className="card-header card-header-with-actions">
               <h2>Activity Log</h2>
               <button className="btn-secondary" onClick={addNote} disabled={saving === "note"}>

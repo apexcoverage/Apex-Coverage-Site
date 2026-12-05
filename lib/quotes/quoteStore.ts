@@ -342,7 +342,6 @@ export function listQuotes(search = "") {
       JOIN quote_inputs qi ON qi.quote_id = q.id
       JOIN quote_results qr ON qr.quote_id = q.id
       ORDER BY q.created_at DESC
-      LIMIT 200
     `
     )
     .all() as QuoteRow[];

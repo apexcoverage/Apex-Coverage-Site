@@ -26,7 +26,7 @@ export default function QuoteLogin() {
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Sign in failed.");
       const next = searchParams.get("next") || "/agent";
-      router.push(next.startsWith("/agent") && !next.startsWith("//") ? next : "/agent");
+      router.push(/^\/agent(?:\/|\?|$)/.test(next) && !next.includes("\\") ? next : "/agent");
       router.refresh();
     } catch (err: any) {
       setError(err.message || "Sign in failed.");
@@ -90,6 +90,7 @@ export default function QuoteLogin() {
             {loading ? "Signing in..." : "Sign In"}
           </button>
         </form>
+        <p className="mt-4 text-sm text-slate-600">Forgot your password? Ask your Apex administrator for a private recovery link.</p>
       </div>
     </main>
   );

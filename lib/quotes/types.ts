@@ -153,6 +153,7 @@ export type QuoteRatingLineItem = {
 };
 
 export type StructuredQuoteResult = {
+  workflow?: { lead?: { kind: "auto" | "build"; id: number }; revisionOf?: string };
   quote_type: QuoteType;
   status: "estimate" | "needs_review" | "missing_information" | "error";
   rate_version?: string;

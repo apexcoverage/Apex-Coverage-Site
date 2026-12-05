@@ -7,7 +7,7 @@ const BUILD_REVIEWS_TAB = 'Build Reviews'; // tab where modified vehicle protect
 const DOCUMENT_UPLOADS_TAB = 'Document Uploads'; // tab where agent-assisted customer uploads are stored
 const LOG_SHEET   = 'Logs';    // optional log tab (auto-created if missing)
 const PAYMENTS_TAB = 'Payments'; // persistent Stripe payment / billing history
-const BUILD_REVIEW_FIX_VERSION = '2026-07-07-public-site-v1';
+const BUILD_REVIEW_FIX_VERSION = '2026-12-02-interest-intake-v1';
 
 // Email branding / routing (LEADS / QUOTES)
 const BRAND            = 'Apex Coverage';
@@ -27,7 +27,7 @@ const CLAIMS_FROM_EMAIL = 'claims@driveapexcoverage.com';  // must be a verified
 const CLAIMS_BCC       = 'claims@driveapexcoverage.com';   // optional audit copy
 
 /** ---- AGENT DASHBOARD API (secure, JSON over GET/POST) ---- **/
-const AGENT_SECRET       = '1qaz2wsx3edc!QAZ@WSX#EDC'; // <<< CHANGE THIS
+const AGENT_SECRET = PropertiesService.getScriptProperties().getProperty('AGENT_BACKEND_SECRET');
 const AGENT_LEADS_SHEET  = SHEET_NAME; // reuse Leads
 const WORKSHEETS_TAB     = 'Worksheets'; // new tab for agent worksheets
 
@@ -76,6 +76,7 @@ function apexIsClosedLeadStatus_(status) {
     "converted",
     "bound",
     "policyactive",
+    "onboarding",
     "deleted",
     "duplicate",
     "lost",
@@ -919,7 +920,7 @@ function agentListLeads_() {
     const key = norm(displayName);
     let idx = headerNorm.indexOf(key);
     if (idx === -1) {
-      sh.getRange(1, sh.getLastColumn() + 1).setValue(displayName);
+      apexAppendHeader_(sh, displayName);
 
       const newLastCol = sh.getLastColumn();
       headerRaw = sh.getRange(1, 1, 1, newLastCol).getValues()[0];
@@ -946,14 +947,23 @@ function agentListLeads_() {
   const effectiveDateCol = ensureCol("Policy Effective Date");
   const expirationDateCol = ensureCol("Policy Expiration Date");
   const cardVehiclesCol = ensureCol("Insurance Card Vehicles");
+  const addressLine1Col = ensureCol("Address Line 1");
+  const addressLine2Col = ensureCol("Address Line 2");
+  const cityCol = ensureCol("City");
+  const stateCol = ensureCol("State");
   const activityLogCol = ensureCol("Activity Log");
-
   const stripeCustomerIdCol = ensureCol("Stripe Customer ID");
   const stripeSubscriptionIdCol = ensureCol("Stripe Subscription ID");
   const billingStatusCol = ensureCol("Billing Status");
   const lastInvoiceStatusCol = ensureCol("Last Invoice Status");
   const lastPaymentDateCol = ensureCol("Last Payment Date");
   const stripeModeCol = ensureCol("Stripe Mode");
+  const interestCol = headerNorm.indexOf(norm("Requested Product"));
+  const partsValueCol = headerNorm.indexOf(norm("Intake Parts Value"));
+  const sourceCol = headerNorm.indexOf(norm("Source"));
+  const requestReferenceCol = headerNorm.indexOf(norm("Request Reference"));
+  const followUpDateCol = headerNorm.indexOf(norm("Agent Follow Up Date"));
+  const documentsReceivedCol = headerNorm.indexOf(norm("Agent Documents Received"));
 
   const vals = sh.getDataRange().getValues();
   if (vals.length < 2) return { ok: true, rows: [] };
@@ -971,6 +981,10 @@ function agentListLeads_() {
       email: String(row[2] || ""),
       phone: String(row[3] || ""),
       zip: String(row[4] || ""),
+      addressLine1: String(row[addressLine1Col] || ""),
+      addressLine2: String(row[addressLine2Col] || ""),
+      city: String(row[cityCol] || ""),
+      state: String(row[stateCol] || ""),
       dob: String(row[5] || ""),
       year: String(row[6] || ""),
       make: String(row[7] || ""),
@@ -999,6 +1013,12 @@ function agentListLeads_() {
         : String(row[expirationDateCol] || ""),
       cardVehicles: String(row[cardVehiclesCol] || ""),
       activityLog: String(row[activityLogCol] || ""),
+      interest: String(row[interestCol] || ""),
+      partsValue: String(row[partsValueCol] || ""),
+      source: String(row[sourceCol] || ""),
+      requestReference: String(row[requestReferenceCol] || ""),
+      followUpDate: apexAgentDate_(row[followUpDateCol]),
+      documentsReceived: safeString_(row[documentsReceivedCol]),
 
       stripeCustomerId: String(row[stripeCustomerIdCol] || ""),
       stripeSubscriptionId: String(row[stripeSubscriptionIdCol] || ""),
@@ -1035,7 +1055,7 @@ function agentUpdateLead_(id, patch) {
     const key = norm(displayName);
     let idx0 = headerNorm.indexOf(key);
     if (idx0 === -1) {
-      sh.getRange(1, sh.getLastColumn() + 1).setValue(displayName);
+      apexAppendHeader_(sh, displayName);
 
       const newLastCol = sh.getLastColumn();
       headerRaw = sh.getRange(1, 1, 1, newLastCol).getValues()[0];
@@ -1062,12 +1082,20 @@ function agentUpdateLead_(id, patch) {
   const effectiveDateCol1 = ensureCol1("Policy Effective Date");
   const expirationDateCol1 = ensureCol1("Policy Expiration Date");
   const cardVehiclesCol1 = ensureCol1("Insurance Card Vehicles");
+  const addressLine1Col1 = ensureCol1("Address Line 1");
+  const addressLine2Col1 = ensureCol1("Address Line 2");
+  const cityCol1 = ensureCol1("City");
+  const stateCol1 = ensureCol1("State");
 
   const map = {
     name: 2,
     email: 3,
     phone: 4,
     zip: 5,
+    addressline1: addressLine1Col1,
+    addressline2: addressLine2Col1,
+    city: cityCol1,
+    state: stateCol1,
     dob: 6,
     year: 7,
     make: 8,
@@ -1090,6 +1118,8 @@ function agentUpdateLead_(id, patch) {
     effectivedate: effectiveDateCol1,
     expirationdate: expirationDateCol1,
     cardvehicles: cardVehiclesCol1,
+    followupdate: ensureCol1("Agent Follow Up Date"),
+    documentsreceived: ensureCol1("Agent Documents Received"),
   };
 
   Object.keys(patch || {}).forEach(function (k) {
@@ -1150,7 +1180,7 @@ function agentListBuildReviews_() {
     const key = norm(displayName);
     let idx = headerNorm.indexOf(key);
     if (idx === -1) {
-      sh.getRange(1, sh.getLastColumn() + 1).setValue(displayName);
+      apexAppendHeader_(sh, displayName);
       lastCol = sh.getLastColumn();
       headerRaw = sh.getRange(1, 1, 1, lastCol).getValues()[0];
       headerNorm = headerRaw.map(norm);
@@ -1178,6 +1208,10 @@ function agentListBuildReviews_() {
     email: colAny(["Email"]),
     phone: colAny(["Phone"]),
     zip: colAny(["ZIP"]),
+    addressLine1: colAny(["Address Line 1"]),
+    addressLine2: colAny(["Address Line 2"]),
+    city: colAny(["City"]),
+    state: colAny(["State"]),
     dob: colAny(["DOB"]),
     year: colAny(["Vehicle Year", "Year"]),
     make: colAny(["Make"]),
@@ -1189,6 +1223,7 @@ function agentListBuildReviews_() {
     vehicleUse: colAny(["Vehicle Use"]),
     partsList: colAny(["Parts List"]),
     partsValue: colAny(["Parts Value", "Estimated Parts Value"]),
+    intakePartsValue: colAny(["Intake Parts Value"]),
     professionalInstallStatus: colAny(["Professional Install Status"]),
     installerInfo: colAny(["Shop / Installer Info", "Installer Info"]),
     documentation: colAny(["Documentation", "Documentation Available"]),
@@ -1199,7 +1234,10 @@ function agentListBuildReviews_() {
     discountNotes: colAny(["Discount Notes"]),
     autoInsuranceReview: colAny(["Auto Coverage Review", "Auto Insurance Review"]),
     consent: colAny(["Consent"]),
-    source: colAny(["Source"])
+    source: colAny(["Source"]),
+    requestReference: colAny(["Request Reference"]),
+    followUpDate: colAny(["Agent Follow Up Date"]),
+    documentsReceived: colAny(["Agent Documents Received"])
   };
 
   const vals = sh.getDataRange().getValues();
@@ -1231,6 +1269,10 @@ function agentListBuildReviews_() {
       email: email,
       phone: read(row, "phone"),
       zip: read(row, "zip"),
+      addressLine1: read(row, "addressLine1"),
+      addressLine2: read(row, "addressLine2"),
+      city: read(row, "city"),
+      state: read(row, "state"),
       dob: read(row, "dob"),
       year: read(row, "year"),
       make: read(row, "make"),
@@ -1241,7 +1283,7 @@ function agentListBuildReviews_() {
       titleStatus: read(row, "titleStatus"),
       vehicleUse: read(row, "vehicleUse"),
       partsList: partsList,
-      partsValue: read(row, "partsValue"),
+      partsValue: read(row, "partsValue") || read(row, "intakePartsValue"),
       professionalInstallStatus: read(row, "professionalInstallStatus"),
       installerInfo: read(row, "installerInfo"),
       documentation: read(row, "documentation"),
@@ -1255,7 +1297,10 @@ function agentListBuildReviews_() {
       status: safeString_(row[statusCol]),
       agent: safeString_(row[agentCol]),
       source: read(row, "source"),
-      activityLog: safeString_(row[activityLogCol])
+      activityLog: safeString_(row[activityLogCol]),
+      requestReference: read(row, "requestReference"),
+      followUpDate: idx.followUpDate < 0 ? "" : apexAgentDate_(row[idx.followUpDate]),
+      documentsReceived: read(row, "documentsReceived")
     });
   }
 
@@ -1279,7 +1324,7 @@ function agentUpdateBuildReview_(id, patch) {
     const key = norm(displayName);
     let idx0 = headerNorm.indexOf(key);
     if (idx0 === -1) {
-      sh.getRange(1, sh.getLastColumn() + 1).setValue(displayName);
+      apexAppendHeader_(sh, displayName);
       const newLastCol = sh.getLastColumn();
       headerRaw = sh.getRange(1, 1, 1, newLastCol).getValues()[0];
       headerNorm = headerRaw.map(norm);
@@ -1298,10 +1343,16 @@ function agentUpdateBuildReview_(id, patch) {
   const map = {
     status: ensureCol1("Status"),
     agent: ensureCol1("Agent"),
+    followupdate: ensureCol1("Agent Follow Up Date"),
+    documentsreceived: ensureCol1("Agent Documents Received"),
     name: ensureCol1("Name"),
     email: ensureCol1("Email"),
     phone: ensureCol1("Phone"),
     zip: ensureCol1("ZIP"),
+    addressline1: ensureCol1("Address Line 1"),
+    addressline2: ensureCol1("Address Line 2"),
+    city: ensureCol1("City"),
+    state: ensureCol1("State"),
     dob: ensureCol1("DOB"),
     year: ensureCol1("Vehicle Year"),
     vehicleyear: ensureCol1("Vehicle Year"),
@@ -1369,6 +1420,9 @@ function agentGeneratePolicyNumber_(id) {
 function agentCreateBuildFromAuto_(autoLeadId) {
   var leadId = Number(autoLeadId);
   if (!leadId || leadId < 2) return { ok: false, error: "Invalid autoLeadId" };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
 
   var leadsOut = agentListLeads_();
   if (!leadsOut.ok) return leadsOut;
@@ -1382,6 +1436,21 @@ function agentCreateBuildFromAuto_(autoLeadId) {
   }
 
   if (!lead) return { ok: false, error: "Auto lead not found" };
+
+  var existingBuilds = agentListBuildReviews_();
+  if (existingBuilds.ok) {
+    var leadEmail = String(lead.email || "").trim().toLowerCase();
+    var leadPhone = String(lead.phone || "").replace(/\D/g, "");
+    for (var b = 0; b < existingBuilds.rows.length; b++) {
+      var existingBuild = existingBuilds.rows[b];
+      var existingBuildEmail = String(existingBuild.email || "").trim().toLowerCase();
+      var existingBuildPhone = String(existingBuild.phone || "").replace(/\D/g, "");
+      if (apexSameVehicle_(lead, existingBuild) && (leadEmail && existingBuildEmail ? leadEmail === existingBuildEmail :
+          leadPhone && existingBuildPhone && leadPhone === existingBuildPhone)) {
+        return { ok: true, id: Number(existingBuild.id), existing: true };
+      }
+    }
+  }
 
   var ss = SpreadsheetApp.getActive();
   var sh = ss.getSheetByName(BUILD_REVIEWS_TAB) || ss.insertSheet(BUILD_REVIEWS_TAB);
@@ -1416,7 +1485,11 @@ function agentCreateBuildFromAuto_(autoLeadId) {
     "Status",
     "Agent",
     "Source",
-    "Activity Log"
+    "Activity Log",
+    "Address Line 1",
+    "Address Line 2",
+    "City",
+    "State"
   ];
 
   if (sh.getLastRow() === 0) {
@@ -1427,7 +1500,7 @@ function agentCreateBuildFromAuto_(autoLeadId) {
     });
     headers.forEach(function (header) {
       if (existingHeaders.indexOf(header) === -1) {
-        sh.getRange(1, sh.getLastColumn() + 1).setValue(header);
+        apexAppendHeader_(sh, header);
         existingHeaders.push(header);
       }
     });
@@ -1444,6 +1517,10 @@ function agentCreateBuildFromAuto_(autoLeadId) {
     "Email": lead.email || "",
     "Phone": lead.phone || "",
     "ZIP": lead.zip || "",
+    "Address Line 1": lead.addressLine1 || "",
+    "Address Line 2": lead.addressLine2 || "",
+    "City": lead.city || "",
+    "State": lead.state || "",
     "DOB": lead.dob || "",
     "Vehicle Year": lead.year || "",
     "Make": lead.make || "",
@@ -1451,10 +1528,10 @@ function agentCreateBuildFromAuto_(autoLeadId) {
     "Auto Coverage Review": "yes",
     "Auto Insurance Review": "yes",
     "Consent": lead.consent || "",
-    "Status": "Active",
+    "Status": "New Build Review",
     "Agent": lead.agent || "",
     "Source": "agent-dashboard-auto-to-build",
-    "Activity Log": nowEtString_() + " - Build coverage customer created by agent from auto review"
+    "Activity Log": nowEtString_() + " - Build review added by agent from auto request"
   };
 
   sh.appendRow(liveHeaders.map(function (header) {
@@ -1467,7 +1544,7 @@ function agentCreateBuildFromAuto_(autoLeadId) {
   agentAppendActivityLog_(
     SpreadsheetApp.getActive().getSheetByName(AGENT_LEADS_SHEET),
     leadId,
-    "Build coverage customer added from auto review",
+    "Build review added from auto request",
     function (displayName) {
       var leadSheet = SpreadsheetApp.getActive().getSheetByName(AGENT_LEADS_SHEET);
       var headerRaw = leadSheet.getRange(1, 1, 1, leadSheet.getLastColumn()).getValues()[0];
@@ -1475,7 +1552,7 @@ function agentCreateBuildFromAuto_(autoLeadId) {
       var key = String(displayName || "").trim().toLowerCase();
       var idx0 = headerNorm.indexOf(key);
       if (idx0 === -1) {
-        leadSheet.getRange(1, leadSheet.getLastColumn() + 1).setValue(displayName);
+        apexAppendHeader_(leadSheet, displayName);
         return leadSheet.getLastColumn();
       }
       return idx0 + 1;
@@ -1484,11 +1561,17 @@ function agentCreateBuildFromAuto_(autoLeadId) {
 
   logRow("agentCreateBuildFromAuto", { autoLeadId: leadId, buildReviewId: newId });
   return { ok: true, id: newId };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function agentCreateAutoFromBuild_(buildReviewId) {
   var reviewId = Number(buildReviewId);
   if (!reviewId || reviewId < 2) return { ok: false, error: "Invalid buildReviewId" };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
 
   var buildOut = agentListBuildReviews_();
   if (!buildOut.ok) return buildOut;
@@ -1502,6 +1585,21 @@ function agentCreateAutoFromBuild_(buildReviewId) {
   }
 
   if (!review) return { ok: false, error: "Build review not found" };
+
+  var existingLeads = agentListLeads_();
+  if (existingLeads.ok) {
+    var reviewEmail = String(review.email || "").trim().toLowerCase();
+    var reviewPhone = String(review.phone || "").replace(/\D/g, "");
+    for (var a = 0; a < existingLeads.rows.length; a++) {
+      var existingLead = existingLeads.rows[a];
+      var existingLeadEmail = String(existingLead.email || "").trim().toLowerCase();
+      var existingLeadPhone = String(existingLead.phone || "").replace(/\D/g, "");
+      if (apexSameVehicle_(review, existingLead) && (reviewEmail && existingLeadEmail ? reviewEmail === existingLeadEmail :
+          reviewPhone && existingLeadPhone && reviewPhone === existingLeadPhone)) {
+        return { ok: true, id: Number(existingLead.id), existing: true };
+      }
+    }
+  }
 
   var ss = SpreadsheetApp.getActive();
   var sh = ss.getSheetByName(AGENT_LEADS_SHEET) || ss.insertSheet(AGENT_LEADS_SHEET);
@@ -1520,20 +1618,27 @@ function agentCreateAutoFromBuild_(buildReviewId) {
 
   var newId = sh.getLastRow();
   agentUpdateLead_(newId, {
-    status: "Won",
+    status: "New",
     agent: review.agent || "",
-    policyNumber: agentGeneratePolicyNumber_(newId),
+    addressLine1: review.addressLine1 || "",
+    addressLine2: review.addressLine2 || "",
+    city: review.city || "",
+    state: review.state || "",
+    cardVehicles: JSON.stringify([{ year: review.year || "", make: review.make || "", model: review.model || "", vin: review.vin || "" }]),
     vehicles: [review.year, review.make, review.model].filter(Boolean).join(" "),
-    activityNote: "Auto coverage customer created by agent from build review"
+    activityNote: "Auto request added by agent from build review"
   });
 
   agentUpdateBuildReview_(reviewId, {
     autoInsuranceReview: "yes",
-    activityNote: "Auto coverage customer added from build review"
+    activityNote: "Auto request added from build review"
   });
 
   logRow("agentCreateAutoFromBuild", { buildReviewId: reviewId, autoLeadId: newId });
   return { ok: true, id: newId };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /** NEW: save worksheet into Worksheets tab **/
@@ -1889,10 +1994,200 @@ function agentSendCoveragePdf_(body) {
  *    }
  */
 
+function apexAgentDate_(value) {
+  return value instanceof Date ? Utilities.formatDate(value, "America/New_York", "yyyy-MM-dd") : String(value || "").trim();
+}
+
+function apexAppendHeader_(sheet, header) {
+  var column = sheet.getLastColumn() + 1;
+  if (column > sheet.getMaxColumns()) sheet.insertColumnsAfter(sheet.getMaxColumns(), 1);
+  sheet.getRange(1, column).setValue(header);
+}
+
+function apexSameVehicle_(first, second) {
+  return ["year", "make", "model"].every(function (field) {
+    var a = String(first[field] || "").trim().toLowerCase();
+    var b = String(second[field] || "").trim().toLowerCase();
+    return a === b;
+  });
+}
+
+function apexInterestTable_(kind) {
+  var ss = SpreadsheetApp.getActive();
+  var title = kind === "auto" ? SHEET_NAME : BUILD_REVIEWS_TAB;
+  var sheet = ss.getSheetByName(title) || ss.insertSheet(title);
+  var base = kind === "auto"
+    ? ["Timestamp", "Name", "Email", "Phone", "ZIP", "DOB", "Vehicle Year", "Make", "Model", "Consent"]
+    : ["Timestamp", "Submission Type", "Name", "Email", "Phone", "ZIP", "DOB", "Vehicle Year", "Make", "Model", "Consent"];
+  var extra = ["Status", "Source", "Requested Product", "Intake Parts Value", "Request Reference", "Request Key", "Review Completed", "Activity Log"];
+  if (kind === "build") extra = extra.concat(["VIN", "Current Mileage", "Annual Mileage", "Title Status", "Vehicle Use", "Parts List", "Parts Value", "Professional Install Status", "Shop / Installer Info", "Documentation", "Tier Interest", "Preferred Deductible", "Driving History", "Claim History", "Discount Notes", "Auto Coverage Review", "Auto Insurance Review"]);
+  var width = sheet.getLastColumn();
+  var headers = width ? sheet.getRange(1, 1, 1, width).getValues()[0] : [];
+  var missing = base.concat(extra).filter(function (header) {
+    return !headers.some(function (current) { return normalizeHeader_(current) === normalizeHeader_(header); });
+  });
+  if (missing.length) {
+    var needed = width + missing.length - sheet.getMaxColumns();
+    if (needed > 0) sheet.insertColumnsAfter(sheet.getMaxColumns(), needed);
+    sheet.getRange(1, width + 1, 1, missing.length).setValues([missing]);
+    headers = headers.concat(missing);
+  }
+  return { sheet: sheet, columns: headers.map(normalizeHeader_) };
+}
+
+function apexInterestFind_(table, key) {
+  var end = table.sheet.getLastRow();
+  if (end < 2) return null;
+  var keyColumn = table.columns.indexOf("request key") + 1;
+  return table.sheet.getRange(2, keyColumn, end - 1, 1).createTextFinder(key).matchEntireCell(true).findNext();
+}
+
+function apexInterestRow_(table, cell) {
+  if (!cell) return {};
+  var data = table.sheet.getRange(cell.getRow(), 1, 1, table.columns.length).getDisplayValues()[0];
+  return Object.fromEntries(table.columns.map(function (header, index) { return [header, data[index]]; }));
+}
+
+function apexInterestValues_(details, kind, complete) {
+  var values = {
+    "name": details.name, "email": details.email, "phone": details.phone, "zip": details.zip,
+    "vehicle year": details.year, "make": details.make, "model": details.model,
+    "consent": details.consent === true, "intake parts value": kind === "build" ? details.partsValue : ""
+  };
+  if (!complete) return values;
+  values["dob"] = details.dob;
+  if (kind === "build") {
+    var buildFields = {
+      "vin": "vin", "current mileage": "mileage", "annual mileage": "annualMileage",
+      "title status": "titleStatus", "vehicle use": "vehicleUse", "parts list": "partsList",
+      "parts value": "partsValue", "professional install status": "professionalInstallStatus",
+      "shop / installer info": "installerInfo", "documentation": "documentation",
+      "tier interest": "tierInterest", "preferred deductible": "deductible",
+      "driving history": "drivingHistory", "claim history": "claimHistory", "discount notes": "discountNotes"
+    };
+    Object.keys(buildFields).forEach(function (header) {
+      values[header] = details[buildFields[header]];
+    });
+  }
+  return values;
+}
+
+function apexInterestCell_(value, header) {
+  if (typeof value !== "string") return value == null ? "" : value;
+  if (header === "zip" || header === "phone" || header === "dob" || /^[=+\-@]/.test(value)) {
+    return value ? "'" + value : "";
+  }
+  return value;
+}
+
+function apexInterestRequest_(body) {
+  var key = String(body.key || "");
+  var operation = body.operation;
+  var kind = body.kind;
+  var details = body.details || {};
+  if (!/^[a-f0-9]{64}$/.test(key) || ["start", "load", "complete"].indexOf(operation) < 0) return { ok: false, error: "Invalid request." };
+  if (operation === "start" && ["auto", "build", "both"].indexOf(body.product) < 0) return { ok: false, error: "Invalid product." };
+  if (operation === "complete" && ["auto", "build"].indexOf(kind) < 0) return { ok: false, error: "Invalid review." };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  var result, notify = false;
+  try {
+    var tables = { auto: apexInterestTable_("auto"), build: apexInterestTable_("build") };
+    var matches = { auto: apexInterestFind_(tables.auto, key), build: apexInterestFind_(tables.build, key) };
+    var existing = ["auto", "build"].filter(function (name) { return Boolean(matches[name]); });
+    if (operation === "load") {
+      if (!existing.length || (kind && !matches[kind])) return { ok: true, issue: "We could not find this request. Check your link or contact Apex." };
+      var selected = kind || existing[0];
+      var row = apexInterestRow_(tables[selected], matches[selected]);
+      var status = {};
+      existing.forEach(function (name) {
+        var current = apexInterestRow_(tables[name], matches[name]);
+        var stage = String(current.status || "").trim().toLowerCase();
+        var finished = current["review completed"] === "TRUE";
+        var editable = ["", "new", "new build review", "attempted contact", "in progress", "docs needed", "under review"].indexOf(stage) !== -1;
+        status[name] = { status: current.status || "Received", completed: finished, canContinue: !finished && editable };
+      });
+      return {
+        ok: true, reference: row["request reference"], products: existing, status: status,
+        draft: kind && status[kind].canContinue ? {
+          name: row.name, email: row.email, phone: row.phone, zip: row.zip,
+          year: row["vehicle year"], make: row.make, model: row.model,
+          partsValue: row["intake parts value"], consent: row.consent === "TRUE"
+        } : undefined
+      };
+    }
+    var both = operation === "start" ? body.product === "both" : (existing.length > 0 ? existing.length === 2 : kind === "build" && details.autoInsuranceReview === "yes");
+    var selectedProducts = both ? ["auto", "build"] : [operation === "start" ? body.product : kind];
+    if (operation === "complete" && (existing.length || body.resume) && !matches[kind]) return { ok: true, issue: "This link is not for that review. Open the original request or contact your agent." };
+    if (operation === "start" && existing.length && existing.some(function (name) { return selectedProducts.indexOf(name) < 0; })) {
+      selectedProducts = existing;
+    }
+    var reference = String(body.reference || "");
+    if (!/^APX-[0-9A-F]{8}$/.test(reference)) return { ok: false, error: "Invalid reference." };
+    notify = !existing.length;
+    for (var i = 0; i < selectedProducts.length; i++) {
+      var product = selectedProducts[i];
+      var table = tables[product];
+      var match = matches[product];
+      var complete = operation === "complete" && product === kind;
+      var values = apexInterestValues_(details, product, complete);
+      if (match) {
+        if (!complete) continue;
+        var current = apexInterestRow_(table, match);
+        if (current["review completed"] === "TRUE") continue;
+        if (["", "new", "new build review", "attempted contact", "in progress", "docs needed", "under review"].indexOf(String(current.status || "").trim().toLowerCase()) === -1) return { ok: true, issue: "Your agent is already handling this request. Contact Apex to add or change details." };
+        values["review completed"] = true;
+        values["activity log"] = nowEtString_() + " - Detailed website review submitted\n" + (current["activity log"] || "");
+        // Keep agent-maintained columns and protect initial contact/intake data from accidental blanking.
+        Object.keys(values).forEach(function (header) {
+          if (values[header] !== "" || header === "consent") table.sheet.getRange(match.getRow(), table.columns.indexOf(header) + 1).setValue(apexInterestCell_(values[header], header));
+        });
+      } else {
+        Object.assign(values, {
+          "timestamp": new Date(), "submission type": complete ? "build-review" : "build-interest",
+          "status": product === "auto" ? "New" : "New Build Review",
+          "source": body.source, "requested product": both ? "both" : product,
+          "request reference": reference, "request key": key, "review completed": complete,
+          "activity log": nowEtString_() + " - " + (complete ? "Detailed website review submitted" : "Website interest received"),
+          "auto coverage review": product === "build" && both ? "yes" : "",
+          "auto insurance review": product === "build" && both ? "yes" : ""
+        });
+        table.sheet.appendRow(table.columns.map(function (header) { return apexInterestCell_(values[header], header); }));
+      }
+    }
+    SpreadsheetApp.flush();
+    result = { ok: true, reference: reference, products: selectedProducts };
+  } finally {
+    lock.releaseLock();
+  }
+  if (notify) apexNotifyInterest_(body, result);
+  return result;
+}
+
+function apexNotifyInterest_(body, result) {
+  var both = result.products.length === 2;
+  var auto = result.products.indexOf("auto") !== -1;
+  var label = both ? "Auto coverage and Modified Vehicle Protection" : auto ? "Auto coverage" : "Modified Vehicle Protection";
+  var from = auto && !both ? QUOTES_FROM_EMAIL : SUPPORT_FROM_EMAIL;
+  var title = label + " request received";
+  var url = SITE_URL + "/status#request=" + encodeURIComponent(body.token || "");
+  var intro = "An Apex agent will review your request and contact you with next steps. Coverage does not start when you submit.";
+  try {
+    GmailApp.sendEmail(from, "New " + label + " request | " + result.reference, "Open the agent pipeline and locate request " + result.reference + ".");
+  } catch (_) { logRow("interestStaffNoticeFailed", { reference: result.reference }); }
+  if (!body.details.email) return;
+  try {
+    GmailApp.sendEmail(body.details.email, title, intro + "\nReference: " + result.reference + "\n" + url, {
+      from: from, replyTo: from, name: BRAND,
+      htmlBody: apexEmailShell_({ title: title, intro: intro, bodyHtml: "<p>Reference: " + result.reference + "</p>", ctaLabel: "Check status or continue your review", ctaUrl: url })
+    });
+  } catch (_) { logRow("interestCustomerNoticeFailed", { reference: result.reference }); }
+}
+
 /** Health check + Agent GET **/
 function doGet(e) {
   if (e && e.parameter && e.parameter.agent == '1') {
-    if (e.parameter.secret !== AGENT_SECRET) {
+    if (!AGENT_SECRET || e.parameter.secret !== AGENT_SECRET) {
       return agentError_('Unauthorized', 401);
     }
     const action = (e.parameter.action || '').toLowerCase();
@@ -1939,23 +2234,31 @@ function doPost(e) {
       var body = JSON.parse(e.postData.contents || '{}');
       var action = String(body.action || '').toLowerCase();
 
-      if (
-        action === 'updatelead' ||
-        action === 'updatebuildreview' ||
-        action === 'deletelead' ||
-        action === 'deletebuildreview' ||
-        action === 'createbuildfromauto' ||
-        action === 'createautofrombuild' ||
-        action === 'saveworksheet' ||
-        action === 'loadworksheet' ||
-        action === 'updatecustomer' ||
-        action === 'appendpaymenthistory' ||
-        action === 'sendcoveragepdf' ||
-        action === 'convertcoveragepdf'
-      ) {
-        if (body.secret !== AGENT_SECRET) {
+      var agentActions = [
+        'updatelead',
+        'updatebuildreview',
+        'deletelead',
+        'deletebuildreview',
+        'createbuildfromauto',
+        'createautofrombuild',
+        'saveworksheet',
+        'loadworksheet',
+        'updatecustomer',
+        'appendpaymenthistory',
+        'sendcoveragepdf',
+        'convertcoveragepdf',
+        'interestrequest'
+      ];
+      if (body.agent == 1 && agentActions.indexOf(action) === -1) {
+        return agentError_('Unknown agent action', 400);
+      }
+
+      if (agentActions.indexOf(action) !== -1) {
+        if (!AGENT_SECRET || body.secret !== AGENT_SECRET) {
           return agentError_('Unauthorized', 401);
         }
+
+        if (action === 'interestrequest') return respond(apexInterestRequest_(body));
 
         if (action === 'updatelead') {
           var id = Number(body.id);
@@ -2816,4 +3119,12 @@ function handlePublicPost_(e) {
     logRow('fatal', { err: String(err) });
     return respond({ ok:false, error: String(err) });
   }
+}
+
+function authorizeDriveForPdf() {
+  ScriptApp.requireScopes(ScriptApp.AuthMode.FULL, [
+    'https://www.googleapis.com/auth/drive'
+  ]);
+  const file = DriveApp.createFile('Apex PDF permission check', 'Temporary test');
+  file.setTrashed(true);
 }

@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { autoLeadInput, parseQuoteLead } from "@/lib/quotes/leadInput";
 import { readJsonResponse } from "@/lib/quotes/apiClient";
 import {
   AUTO_DEDUCTIBLE_OPTIONS,
@@ -66,24 +67,34 @@ export default function AutoQuoteForm() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    const fromQuote = searchParams.get("fromQuote");
-    if (!fromQuote) return;
 
-    async function loadQuote() {
-      const res = await fetch(`/api/internal/quotes/${fromQuote}`, {
-        cache: "no-store",
-      });
-      const data = await readJsonResponse(res);
-      if (data.ok && data.quote?.quoteType === "AUTO_INSURANCE") {
-        setInput(normalizeLoadedInput(data.quote.input));
+  const fromQuote = searchParams.get("fromQuote");
+  const fromLead = searchParams.get("fromLead");
+  const [prefillLoading, setPrefillLoading] = useState(!!(fromQuote || fromLead));
+  useEffect(() => {
+    if (!fromQuote && !fromLead) return;
+    const controller = new AbortController();
+    setPrefillLoading(true);
+    async function prefill() {
+      if (fromQuote) {
+        const res = await fetch("/api/internal/quotes/" + encodeURIComponent(fromQuote), { cache: "no-store", signal: controller.signal });
+        const data = await readJsonResponse(res);
+        if (!res.ok || !data.ok || data.quote?.quoteType !== "AUTO_INSURANCE") throw new Error("Could not load that quote.");
+        if (!controller.signal.aborted) setInput(normalizeLoadedInput(data.quote.input));
+      } else {
+        const lead = parseQuoteLead(fromLead);
+        if (lead?.kind !== "auto") throw new Error("This request is for another product.");
+        const res = await fetch("/api/agent/onboarding?kind=auto&id=" + lead.id, { cache: "no-store", signal: controller.signal });
+        const data = await readJsonResponse(res);
+        if (!res.ok || !data.ok) throw new Error(data.error || "Could not load the request.");
+        if (!controller.signal.aborted) setInput(autoLeadInput(cloneDefaultInput(), data.source));
       }
     }
-
-    loadQuote().catch(() => {
-      setError("Could not load the quote for editing.");
-    });
-  }, [searchParams]);
+    prefill().catch((cause: Error) => {
+      if (!controller.signal.aborted) setError(cause.message);
+    }).finally(() => { if (!controller.signal.aborted) setPrefillLoading(false); });
+    return () => controller.abort();
+  }, [fromQuote, fromLead]);
 
   function updateField(field: keyof AutoInsuranceQuoteInput, value: string) {
     setInput((prev) => ({ ...prev, [field]: value }));
@@ -132,6 +143,7 @@ export default function AutoQuoteForm() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (prefillLoading || loading) return;
     setLoading(true);
     setError("");
     setMissing([]);
@@ -144,6 +156,8 @@ export default function AutoQuoteForm() {
         body: JSON.stringify({
           quoteType: "AUTO_INSURANCE",
           input,
+          fromLead,
+          fromQuote,
         }),
       });
       const data: ApiQuoteResponse = await readJsonResponse(res);
@@ -161,6 +175,8 @@ export default function AutoQuoteForm() {
       setLoading(false);
     }
   }
+
+  if (prefillLoading) return <p role="status" className="p-6">Loading quote details...</p>;
 
   return (
     <main className="apex-agent-shell">
@@ -339,7 +355,7 @@ export default function AutoQuoteForm() {
           </Link>
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || prefillLoading}
             className="apex-agent-button-primary px-5 py-2 text-sm disabled:opacity-60"
           >
             {loading ? "Generating..." : "Generate Quote"}

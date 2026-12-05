@@ -62,6 +62,23 @@ export default function QuoteReview({ quoteId }: { quoteId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quoteId]);
 
+  async function useApprovedQuote() {
+    if (!quote || quote.status !== "APPROVED" || !quote.result.workflow?.lead) return;
+    setBusy("SETUP");
+    setError("");
+    try {
+      const response = await fetch("/api/agent/onboarding", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...quote.result.workflow.lead, quoteId: quote.quoteId, action: "begin" }),
+      });
+      const data = await readJsonResponse(response);
+      if (!response.ok || !data.ok) throw new Error(data.error || "Could not start setup.");
+      router.push(data.path);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not start setup.");
+    } finally { setBusy(""); }
+  }
+
   async function updateStatus(status: QuoteStatus) {
     setBusy(status);
     setError("");
@@ -93,6 +110,7 @@ export default function QuoteReview({ quoteId }: { quoteId: string }) {
         body: JSON.stringify({
           quoteType: quote.quoteType,
           input: quote.input,
+          fromQuote: quote.quoteId,
         }),
       });
       const data = await readJsonResponse(res);
@@ -145,9 +163,11 @@ export default function QuoteReview({ quoteId }: { quoteId: string }) {
             <p className="apex-agent-subtitle mt-2 text-sm">
               {quoteTypeLabel(quote.quoteType)} - created by {quote.employee.name} on{" "}
               {new Date(quote.createdAt).toLocaleString()}
+              {quote.result.workflow?.revisionOf && <> · Revision of <Link className="underline" href={"/agent/quotes/" + quote.result.workflow.revisionOf}>{quote.result.workflow.revisionOf}</Link></>}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {quote.status === "APPROVED" && quote.result.workflow?.lead && <button type="button" disabled={!!busy} onClick={useApprovedQuote} className="apex-agent-button-primary px-3 py-2 text-sm">Use approved quote in setup</button>}
             <Link
               href={editHref(quote)}
               className="apex-agent-button-secondary px-3 py-2 text-sm"
@@ -164,7 +184,7 @@ export default function QuoteReview({ quoteId }: { quoteId: string }) {
             </button>
             <button
               type="button"
-              disabled={!!busy}
+              disabled={!!busy || quote.status === "APPROVED" || quote.status === "DECLINED" || quote.status === "SAVED" || quote.status === "NEEDS_REVIEW"}
               onClick={() => updateStatus("SAVED")}
               className="apex-agent-button-secondary px-3 py-2 text-sm disabled:opacity-60"
             >
@@ -172,7 +192,7 @@ export default function QuoteReview({ quoteId }: { quoteId: string }) {
             </button>
             <button
               type="button"
-              disabled={!!busy}
+              disabled={!!busy || quote.status === "APPROVED" || quote.status === "DECLINED" || quote.status === "NEEDS_REVIEW"}
               onClick={() => updateStatus("NEEDS_REVIEW")}
               className="apex-agent-button-secondary px-3 py-2 text-sm disabled:opacity-60"
             >

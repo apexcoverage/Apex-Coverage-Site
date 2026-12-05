@@ -39,11 +39,12 @@ export function CustomerSetup({ kind, id }: { kind: "auto" | "build"; id: number
       if (!response.ok || !data.ok) throw new Error(data.error || "Could not load setup.");
       const next: Setup = { source: data.source, autos: data.autos || [], builds: data.builds || [] };
       setSetup(next);
-      const auto = next.autos.find((row) => coverageStage("auto", row.status) === "onboarding") || next.autos[0];
-      const build = next.builds.find((row) => coverageStage("build", row.status) === "onboarding") || next.builds[0];
+      const auto = kind === "auto" ? next.source : next.autos[0];
+      const build = kind === "build" ? next.source : next.builds[0];
       const selected = next.source;
       let vehicle: Record<string, unknown> = {};
       try { const parsed = JSON.parse(String(auto?.cardVehicles || "")); if (Array.isArray(parsed)) vehicle = parsed[0] || {}; } catch { /* No saved card vehicle. */ }
+      const sameVehicle = ["year", "make", "model"].every((fieldName) => String(vehicle[fieldName] || "").trim().toLowerCase() === String(selected[fieldName] || "").trim().toLowerCase());
       setDetails(cleanSetupDetails({
         name: firstValue(selected?.name, auto?.name, build?.name),
         email: firstValue(selected?.email, auto?.email, build?.email),
@@ -53,10 +54,10 @@ export function CustomerSetup({ kind, id }: { kind: "auto" | "build"; id: number
         city: firstValue(selected?.city, auto?.city, build?.city),
         state: firstValue(selected?.state, auto?.state, build?.state),
         zip: firstValue(selected?.zip, auto?.zip, build?.zip),
-        year: firstValue(kind === "auto" ? vehicle.year : build?.year, selected?.year),
-        make: firstValue(kind === "auto" ? vehicle.make : build?.make, selected?.make),
-        model: firstValue(kind === "auto" ? vehicle.model : build?.model, selected?.model),
-        vin: firstValue(kind === "auto" ? vehicle.vin : build?.vin),
+        year: firstValue(selected.year, kind === "auto" ? vehicle.year : ""),
+        make: firstValue(selected.make, kind === "auto" ? vehicle.make : ""),
+        model: firstValue(selected.model, kind === "auto" ? vehicle.model : ""),
+        vin: firstValue(kind === "auto" ? (sameVehicle ? vehicle.vin : "") : selected.vin),
         coverage: firstValue(auto?.coverage), monthlyPremium: firstValue(auto?.monthlyPremium),
         tierInterest: firstValue(build?.tierInterest), partsValue: firstValue(build?.partsValue),
         deductible: firstValue(build?.deductible),
@@ -92,9 +93,8 @@ export function CustomerSetup({ kind, id }: { kind: "auto" | "build"; id: number
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.missing?.length ? `${data.error} ${data.missing.join(", ")}.` : data.error || "Could not save setup.");
       if (action === "activate") {
-        await load();
+        router.push(data.path);
         router.refresh();
-        setSaved(`${kind === "auto" ? "Auto" : "Modified vehicle"} coverage marked active. Open the customer profile to finish documents and billing.`);
       } else {
         setSaved("Setup saved. The customer is not active yet.");
         await load();
@@ -110,6 +110,7 @@ export function CustomerSetup({ kind, id }: { kind: "auto" | "build"; id: number
   const build = kind === "build" ? setup?.source : setup?.builds.find((row) => coverageStage("build", row.status) === "onboarding") || setup?.builds[0];
   const autoStage = auto ? coverageStage("auto", auto.status) : null;
   const buildStage = build ? coverageStage("build", build.status) : null;
+  const missing = setupMissingInformation(details);
 
   return <main className="mx-auto max-w-5xl space-y-6 px-4 py-8 text-slate-900">
     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -127,6 +128,7 @@ export function CustomerSetup({ kind, id }: { kind: "auto" | "build"; id: number
       <section className="space-y-4 border-t border-slate-200 pt-5"><h2 className="text-xl font-bold">Vehicle</h2><div className="grid gap-4 sm:grid-cols-2">{field("Year", "year", details, update)}{field("Make", "make", details, update)}{field("Model", "model", details, update)}{field("VIN", "vin", details, update)}</div></section>
       {kind === "auto" && auto && <section className="space-y-4 border-t border-slate-200 pt-5"><h2 className="text-xl font-bold">Auto coverage</h2><div className="grid gap-4 sm:grid-cols-2">{field("Coverage", "coverage", details, update)}{field("Monthly premium", "monthlyPremium", details, update)}</div></section>}
       {kind === "build" && build && <section className="space-y-4 border-t border-slate-200 pt-5"><h2 className="text-xl font-bold">Modified vehicle protection</h2><div className="grid gap-4 sm:grid-cols-2">{field("Tier", "tierInterest", details, update)}{field("Parts value", "partsValue", details, update)}{field("Deductible", "deductible", details, update)}</div></section>}
+      {missing.length > 0 && <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-950"><strong>Needed for activation:</strong> {missing.join(", ")}.</p>}
       <section className="space-y-4 border-t border-slate-200 pt-5"><h2 className="text-xl font-bold">Review and activate</h2><p className="text-sm text-slate-600">Before marking coverage active, verify Apex's applicable binding requirements and the information above. This action does not charge the customer or send documents.</p><label className="flex gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>I have confirmed the applicable requirements with the customer and approve activation.</span></label><div className="flex flex-wrap gap-3">{(kind === "auto" ? autoStage : buildStage) === "onboarding" && <><button type="button" disabled={busy} onClick={() => void submit("save")} className="apex-agent-button-secondary px-4 py-2 text-sm">Save progress</button><button type="button" disabled={busy} onClick={() => void submit("activate")} className="apex-agent-button-primary px-4 py-2 text-sm">Mark {kind === "auto" ? "auto" : "build"} active</button></>}{kind === "auto" && buildStage === "onboarding" && <Link href={`/agent/onboarding/build-${build?.id}`} className="apex-agent-button-secondary px-4 py-2 text-sm">Set up build protection</Link>}{kind === "build" && autoStage === "onboarding" && <Link href={`/agent/onboarding/auto-${auto?.id}`} className="apex-agent-button-secondary px-4 py-2 text-sm">Set up auto coverage</Link>}{(autoStage === "active" || buildStage === "active") && <Link href="/agent/customers" className="apex-agent-button-secondary px-4 py-2 text-sm">Open customers</Link>}</div></section>
     </>}
   </main>;

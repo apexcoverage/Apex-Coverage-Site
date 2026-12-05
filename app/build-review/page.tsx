@@ -79,7 +79,7 @@ export default function BuildReviewPage() {
 
             <p className="mt-6 text-sm text-blue-50/75">
               Looking for the shorter ad form instead?{" "}
-              <Link className="font-black text-blue-300 underline" href="/protect-more-than-stock">
+              <Link className="font-black text-blue-300 underline" href="/protect-more-than-stock#start-quote">
                 Start here
               </Link>
               .

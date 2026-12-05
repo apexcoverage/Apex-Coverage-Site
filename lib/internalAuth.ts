@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextRequest, NextResponse } from "next/server";
 import type { EmployeeRole, EmployeeUser } from "./quotes/types";
@@ -192,6 +192,8 @@ export async function getEmployeeSessionFromCookies() {
 export async function requireEmployeeSession(nextPath = "/agent") {
   const session = await getEmployeeSessionFromCookies();
   if (!session) {
+    const requested = headers().get("x-apex-agent-path");
+    if (requested && /^\/agent(?:\/|\?|$)/.test(requested)) nextPath = requested;
     redirect(`/employee-sign-in?next=${encodeURIComponent(nextPath)}`);
   }
   return session;

@@ -139,8 +139,8 @@ export async function revokeEmployeeSession(token: string) {
 export async function listEmployees() {
   await ensureEmployeeSchema();
   return await database()!.query(
-    "SELECT id, email, name, role, active, created_at FROM apex_employees ORDER BY created_at, name"
-  ) as Array<Omit<AccountRow, "password_hash">>;
+    "SELECT e.id, e.email, e.name, e.role, e.active, e.created_at, (e.password_hash = 'pending') AS pending, (SELECT MAX(i.expires_at) FROM apex_employee_invites i WHERE i.employee_id = e.id AND i.used_at IS NULL) AS invite_expires_at FROM apex_employees e ORDER BY e.created_at, e.name"
+  ) as Array<Omit<AccountRow, "password_hash"> & { pending: boolean; invite_expires_at: string | null }>;
 }
 
 export async function inviteEmployee(input: { email: string; name: string; role: EmployeeRole }, actorEmail: string) {
@@ -209,6 +209,7 @@ export async function updateEmployee(id: string, patch: { name?: string; role?: 
   if (patch.active === false || patch.role) {
     await sql.query("DELETE FROM apex_employee_sessions WHERE employee_id = $1", [id]);
   }
+  if (patch.active === false) await sql.query("DELETE FROM apex_employee_invites WHERE employee_id = $1", [id]);
   await sql.query("INSERT INTO apex_employee_audit (id, actor_email, employee_id, action) VALUES ($1, $2, $3, $4)",
     [crypto.randomUUID(), actorEmail, id, patch.active === false ? "DEACTIVATED" : patch.active === true ? "REACTIVATED" : patch.role ? "ROLE_CHANGED" : "UPDATED"]);
   return true;

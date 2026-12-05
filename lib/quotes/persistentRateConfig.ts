@@ -57,10 +57,13 @@ export async function getPersistentRateConfig(): Promise<RateConfig> {
   return rows[0] ? mergeRateConfig(rows[0].config) : getDefaultRateConfig();
 }
 
-export async function savePersistentRateConfig(nextConfig: unknown, user: EmployeeUser, reset: boolean) {
+export async function savePersistentRateConfig(nextConfig: unknown, user: EmployeeUser, reset: boolean, baseUpdatedAt?: string) {
   if (!reset && !validRateConfig(nextConfig)) throw new Error("Rate matrix fields must keep their expected types and valid nonnegative values.");
   const sql = database();
-  if (!sql) return reset ? resetActiveRateConfig(user) : updateActiveRateConfig(nextConfig as Partial<RateConfig>, user);
+  if (!sql) {
+    if (baseUpdatedAt !== undefined && getActiveRateConfig().updatedAt !== baseUpdatedAt) throw new Error("Someone published newer rates. Reload before publishing.");
+    return reset ? resetActiveRateConfig(user) : updateActiveRateConfig(nextConfig as Partial<RateConfig>, user);
+  }
   await ensureSchema();
   const source = reset ? getDefaultRateConfig() : mergeRateConfig(nextConfig as RateConfig);
   const revisionRows = await sql.query("SELECT nextval('apex_rate_revision_seq') AS revision") as Array<{ revision: string }>;
@@ -71,9 +74,13 @@ export async function savePersistentRateConfig(nextConfig: unknown, user: Employ
     mvp: { ...source.mvp, version: `${String(source.mvp.version).replace(/-r\d+$/, "")}-r${revision}` },
     updatedAt: new Date().toISOString(), updatedBy: user.name || user.email,
   };
-  await sql.query("INSERT INTO apex_rate_history (revision, config, updated_by) VALUES ($1, $2::jsonb, $3)", [revision, JSON.stringify(next), user.email]);
-  await sql.query(`INSERT INTO apex_rate_config (id, revision, config) VALUES ('active', $1, $2::jsonb)
-    ON CONFLICT (id) DO UPDATE SET revision = EXCLUDED.revision, config = EXCLUDED.config, updated_at = NOW()`,
-    [revision, JSON.stringify(next)]);
+  const applied = await sql.query(`WITH published AS (
+    INSERT INTO apex_rate_config (id, revision, config)
+    SELECT 'active', $1, $2::jsonb WHERE $4::text IS NULL OR $4 = '' OR EXISTS (SELECT 1 FROM apex_rate_config WHERE id = 'active')
+    ON CONFLICT (id) DO UPDATE SET revision = EXCLUDED.revision, config = EXCLUDED.config, updated_at = NOW()
+    WHERE $4::text IS NULL OR COALESCE(apex_rate_config.config->>'updatedAt', '') = $4 RETURNING revision, config
+  ) INSERT INTO apex_rate_history (revision, config, updated_by) SELECT revision, config, $3 FROM published RETURNING revision`,
+    [revision, JSON.stringify(next), user.email, baseUpdatedAt ?? null]) as Array<{ revision: number }>;
+  if (!applied.length) throw new Error("Someone published newer rates. Reload before publishing.");
   return next;
 }

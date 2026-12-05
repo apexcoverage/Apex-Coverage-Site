@@ -1,4 +1,7 @@
+"use client";
+
 import Script from "next/script";
+import { usePathname } from "next/navigation";
 
 const defaultGoogleAdsId = "AW-18491289640";
 const defaultAdLeadConversionSendTo =
@@ -18,7 +21,8 @@ const googleAdsIdScriptValue = JSON.stringify(googleAdsId);
 const adLeadConversionSendToScriptValue = JSON.stringify(adLeadConversionSendTo);
 
 export default function GoogleAdsTag() {
-  if (!googleAdsId) return null;
+  const path = usePathname();
+  if (!googleAdsId || (path !== "/" && path !== "/protect-more-than-stock")) return null;
 
   return (
     <>

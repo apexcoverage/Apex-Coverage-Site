@@ -15,6 +15,7 @@ const NAV = [
 
 export default function Header() {
   const pathname = usePathname();
+  const quoteHref = pathname === "/protect-more-than-stock" ? "#start-quote" : "/#request-a-quote";
   const [open, setOpen] = useState(false);
 
   const isActive = (href: string) => {
@@ -77,10 +78,10 @@ export default function Header() {
 
         <div className="flex items-center gap-3">
           <Link
-            href="/protect-more-than-stock"
+            href={quoteHref}
             className="hidden items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-sm font-black text-white shadow-lg shadow-blue-600/25 transition hover:bg-blue-500 sm:inline-flex"
           >
-            Get My Quote
+            Request a Quote
           </Link>
 
           <button
@@ -115,11 +116,11 @@ export default function Header() {
 
             <li className="py-3">
               <Link
-                href="/protect-more-than-stock"
+                href={quoteHref}
                 onClick={() => setOpen(false)}
                 className="block rounded-lg bg-blue-600 px-4 py-3 text-center font-black text-white"
               >
-                Get My Quote
+                Request a Quote
               </Link>
             </li>
           </ul>

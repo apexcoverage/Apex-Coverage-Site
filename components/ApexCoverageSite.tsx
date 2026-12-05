@@ -122,10 +122,10 @@ export default function ApexCoverageSite() {
 
             <div className="mt-8 flex flex-col gap-3 sm:flex-row">
               <Link
-                href="/protect-more-than-stock"
+                href="#request-a-quote"
                 className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-6 py-4 text-sm font-extrabold text-white shadow-[0_18px_45px_rgba(37,99,235,.35)] transition hover:bg-blue-500"
               >
-                Get My Free Quote
+                Request a Quote
               </Link>
               <Link
                 href="/build-review"
@@ -152,7 +152,7 @@ export default function ApexCoverageSite() {
           </div>
 
           <div className="lg:pl-6">
-            <AdLeadForm />
+            <div id="request-a-quote" className="scroll-mt-24"><AdLeadForm source="home" /></div>
           </div>
         </div>
       </section>
@@ -285,10 +285,10 @@ export default function ApexCoverageSite() {
                   ))}
                 </div>
                 <Link
-                  href="/protect-more-than-stock"
+                  href="#request-a-quote"
                   className="mt-8 inline-flex rounded-lg bg-blue-600 px-6 py-4 text-sm font-extrabold text-white hover:bg-blue-500"
                 >
-                  Start My Quote
+                  Request a Quote
                 </Link>
               </div>
             </div>
@@ -360,10 +360,10 @@ export default function ApexCoverageSite() {
             </p>
           </div>
           <Link
-            href="/protect-more-than-stock"
+            href="#request-a-quote"
             className="inline-flex justify-center rounded-lg bg-blue-600 px-8 py-4 text-sm font-extrabold text-white hover:bg-blue-500"
           >
-            Get My Quote
+            Request a Quote
           </Link>
         </div>
       </section>

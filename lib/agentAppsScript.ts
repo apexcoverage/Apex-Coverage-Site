@@ -105,6 +105,10 @@ export async function agentCreateAutoFromBuild(buildReviewId: number) {
   return postAgentAction("createautofrombuild", { buildReviewId });
 }
 
+export async function agentInterestRequest(input: Record<string, unknown>) {
+  return postAgentAction("interestrequest", input);
+}
+
 export async function agentSendCoveragePdf(payload: {
   to: string;
   customerName?: string;

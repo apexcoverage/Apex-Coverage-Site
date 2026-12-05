@@ -1,71 +1,53 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import ConsentDisclosure from './ConsentDisclosure';
+import { RequestReceipt, requestInterest, useRequestLink } from "./RequestReceipt";
+import { requestHref } from "@/lib/interestIntake";
 
 export default function QuoteForm() {
-  const [consent, setConsent] = useState(false);
+  const link = useRequestLink("auto");
+  const [consent, setConsent] = useState<boolean | null>(null);
+  const [receipt, setReceipt] = useState<Awaited<ReturnType<typeof requestInterest>>>();
+  const [error, setError] = useState("");
+  const key = useRef("");
   const [formStatus, setFormStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
 
   async function onSubmitQuote(e: React.FormEvent) {
     e.preventDefault();
     const formEl = e.target as HTMLFormElement;
 
-    if (!consent) {
-      alert('Please accept the consent notice to proceed.');
-      return;
-    }
-
     const fd = new FormData(formEl);
-    fd.set('consent', consent ? 'true' : 'false');
-
+    const details = { ...Object.fromEntries(fd), consent: consent ?? link.result?.draft?.consent === true };
     try {
+      setError("");
       setFormStatus('submitting');
-      const res = await fetch('/api/lead', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok || data?.ok !== true) {
-        throw new Error(data?.error || 'Upstream error');
-      }
-
+      key.current ||= link.token || crypto.randomUUID();
+      setReceipt(await requestInterest({ action: "complete", kind: "auto", source: "auto-review", token: key.current, resume: !!link.token, details }));
       setFormStatus('success');
       formEl.reset();
       setConsent(false);
     } catch (err) {
-      console.error(err);
+      setError(err instanceof Error ? err.message : "Could not send your review.");
       setFormStatus('error');
     }
   }
 
-  if (formStatus === 'success') {
-    return (
-      <div className="relative rounded-3xl border border-emerald-200 bg-emerald-50 p-6 text-center shadow-2xl">
-        <h3 className="mb-2 text-2xl font-black text-emerald-800">
-          Coverage Review Submitted
-        </h3>
-        <p className="mb-6 text-emerald-900">
-          Thanks for reaching out. An Apex Coverage agent will contact you soon
-          to review your options.
-        </p>
-        <button
-          onClick={() => setFormStatus('idle')}
-          className="rounded-lg bg-blue-600 px-6 py-3 font-black text-white hover:bg-blue-500"
-        >
-          Start Another Review
-        </button>
-      </div>
-    );
-  }
+  if (receipt) return <RequestReceipt token={key.current} result={receipt} />;
+  if (link.pending) return <p className="rounded-lg bg-white p-5 text-slate-800" role="status">Loading review...</p>;
+  if (link.error || (link.token && !link.result?.draft)) return <div className="rounded-lg bg-white p-5 text-slate-800"><p role="status">{link.error || "This review is already with Apex."}</p>{link.token && <a className="mt-2 block font-semibold underline" href={requestHref("/status", link.token)}>Check request status</a>}</div>;
+  const draft = link.result?.draft;
 
   return (
     <div className="relative rounded-3xl border border-slate-200 bg-white p-6 shadow-[0_28px_80px_rgba(2,6,23,.18)]">
       <h3 className="mb-1 text-2xl font-black">Start an auto coverage review</h3>
       <p className="mb-4 text-sm leading-6 text-slate-600">
-        Takes less than 60 seconds. An Apex agent will follow up.
+        Apex uses your date of birth to help price auto coverage. An agent will follow up after reviewing your details.
       </p>
 
       {formStatus === 'error' && (
         <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-          We could not submit your coverage request. Please try again in a moment or email{' '}
+          {error} For help, email{' '}
           <a className="underline" href="mailto:support@driveapexcoverage.com">
             support@driveapexcoverage.com
           </a>.
@@ -74,42 +56,43 @@ export default function QuoteForm() {
 
       <form onSubmit={onSubmitQuote} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="sm:col-span-2">
-          <label className="text-sm">Full name</label>
-          <input name="name" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="Jane Driver" />
+          <label className="text-sm" htmlFor="auto-name">Full name</label>
+          <input id="auto-name" name="name" autoComplete="name" defaultValue={String(draft?.name || "")} required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="Jane Driver" />
         </div>
         <div>
-          <label className="text-sm">Email</label>
-          <input type="email" name="email" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="jane@example.com" />
+          <label className="text-sm" htmlFor="auto-email">Email (or provide a phone number)</label>
+          <input type="email" id="auto-email" name="email" autoComplete="email" defaultValue={String(draft?.email || "")} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="jane@example.com" />
         </div>
         <div>
-          <label className="text-sm">Phone</label>
-          <input name="phone" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="844-398-2739" />
+          <label className="text-sm" htmlFor="auto-phone">Phone (or provide an email)</label>
+          <input id="auto-phone" name="phone" type="tel" autoComplete="tel" defaultValue={String(draft?.phone || "")} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="844-398-2739" />
         </div>
         <div>
-          <label className="text-sm">ZIP</label>
-          <input name="zip" pattern="\d{5}" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="23219" />
+          <label className="text-sm" htmlFor="auto-zip">ZIP</label>
+          <input id="auto-zip" name="zip" inputMode="numeric" autoComplete="postal-code" defaultValue={String(draft?.zip || "")} pattern="\d{5}" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="23219" />
         </div>
         <div>
-          <label className="text-sm">Date of birth</label>
-          <input type="date" name="dob" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" />
+          <label className="text-sm" htmlFor="auto-dob">Date of birth</label>
+          <input type="date" id="auto-dob" name="dob" autoComplete="bday" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" />
         </div>
         <div>
-          <label className="text-sm">Vehicle year</label>
-          <input name="year" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="2022" />
+          <label className="text-sm" htmlFor="auto-year">Vehicle year</label>
+          <input id="auto-year" name="year" defaultValue={String(draft?.year || "")} required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="2022" />
         </div>
         <div>
-          <label className="text-sm">Make</label>
-          <input name="make" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="Toyota" />
+          <label className="text-sm" htmlFor="auto-make">Make</label>
+          <input id="auto-make" name="make" defaultValue={String(draft?.make || "")} required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="Toyota" />
         </div>
         <div>
-          <label className="text-sm">Model</label>
-          <input name="model" required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="Camry" />
+          <label className="text-sm" htmlFor="auto-model">Model</label>
+          <input id="auto-model" name="model" defaultValue={String(draft?.model || "")} required className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 outline-none focus:border-blue-500 focus:bg-white" placeholder="Camry" />
         </div>
         <div className="sm:col-span-2">
+          <p className="mb-2 text-sm font-semibold">Texting consent (optional)</p>
           <label className="inline-flex items-start gap-2 text-xs leading-5 text-slate-600">
             <input
               type="checkbox"
-              checked={consent}
+              checked={consent ?? draft?.consent === true}
               onChange={(e) => setConsent(e.target.checked)}
               className="mt-1"
             />

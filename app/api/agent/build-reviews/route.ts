@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
+import { isCoverageCustomer } from "@/lib/agentLifecycle";
 import {
   agentDeleteBuildReview,
   agentListBuildReviews,
@@ -41,7 +42,10 @@ export async function POST(req: Request) {
       );
     }
 
-    if (patch.vin !== undefined && !/^[A-HJ-NPR-Z0-9]{17}$/.test(String(patch.vin).trim().toUpperCase())) {
+    if (isCoverageCustomer("build", patch)) {
+      return NextResponse.json({ ok: false, error: "Activate coverage from Customer Setup." }, { status: 409 });
+    }
+    if (patch.vin && !/^[A-HJ-NPR-Z0-9]{17}$/.test(String(patch.vin).trim().toUpperCase())) {
       return NextResponse.json({ ok: false, error: "A valid 17-character VIN is required for the covered build." }, { status: 400 });
     }
     if ([patch.addressLine1, patch.addressLine2, patch.city, patch.state].some((value) => value !== undefined) &&

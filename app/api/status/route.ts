@@ -11,6 +11,7 @@ type AutoLead = {
   make?: string;
   model?: string;
   status?: string;
+  requestReference?: string;
 };
 
 type BuildReview = {
@@ -23,6 +24,7 @@ type BuildReview = {
   make?: string;
   model?: string;
   status?: string;
+  requestReference?: string;
 };
 
 function normalizeEmail(value: string) {
@@ -105,7 +107,7 @@ export async function POST(req: Request) {
       : [];
 
     const autoMatches = autoRows
-      .filter((row) => matches(row, email, phone))
+      .filter((row) => !row.requestReference && matches(row, email, phone))
       .map((row) => ({
         type: "Auto Coverage",
         received: row.when || "",
@@ -115,7 +117,7 @@ export async function POST(req: Request) {
       }));
 
     const buildMatches = buildRows
-      .filter((row) => matches(row, email, phone))
+      .filter((row) => !row.requestReference && matches(row, email, phone))
       .map((row) => ({
         type: "Build Coverage",
         received: row.when || "",

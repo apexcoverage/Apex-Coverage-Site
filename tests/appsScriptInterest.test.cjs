@@ -1,0 +1,146 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+function mockSheet() {
+  const rows = [];
+  return {
+    rows,
+    getLastRow: () => rows.length,
+    getLastColumn: () => rows[0]?.length || 0,
+    getMaxColumns: () => 80,
+    appendRow(values) { rows.push(Array.from(values, (value) => typeof value === "string" ? value.replace(/^\x27/, "") : value)); },
+    getRange(row, col, height = 1, width = 1) {
+      const matrix = (display) => Array.from({ length: height }, (_, y) =>
+        Array.from({ length: width }, (_, x) => {
+          const value = rows[row + y - 1]?.[col + x - 1] ?? "";
+          return display && typeof value === "boolean" ? String(value).toUpperCase() : value;
+        })
+      );
+      const store = (next) => {
+        next.forEach((line, y) => {
+          rows[row + y - 1] ||= [];
+          line.forEach((value, x) => { rows[row + y - 1][col + x - 1] = typeof value === "string" ? value.replace(/^'/, "") : value; });
+        });
+      };
+      return {
+        setValue(value) { store([[value]]); },
+        getValues: () => matrix(false),
+        getDisplayValues: () => matrix(true),
+        setValues: store,
+        createTextFinder(key) {
+          return {
+            matchEntireCell() { return this; },
+            findNext() {
+              const match = matrix(false).findIndex((line) => line[0] === key);
+              return match < 0 ? null : { getRow: () => row + match };
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+function fixture() {
+  const sheets = new Map();
+  const email = [];
+  const spreadsheet = {
+    getSheetByName: (name) => sheets.get(name),
+    insertSheet(name) { const sheet = mockSheet(); sheets.set(name, sheet); return sheet; },
+  };
+  const context = vm.createContext({
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => "test-only" }) },
+    ContentService: {
+      MimeType: { JSON: "application/json" },
+      createTextOutput(value) { return { setMimeType: () => JSON.parse(value) }; },
+    },
+    SpreadsheetApp: { getActive: () => spreadsheet, flush: () => {} },
+    LockService: { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) },
+    Utilities: { formatDate: () => "2026-12-02 10:00 AM" },
+    GmailApp: { sendEmail(...args) { email.push(args); } },
+  });
+  vm.runInContext(fs.readFileSync("apps-script/Code.gs", "utf8"), context);
+  const request = (overrides = {}) => context.apexInterestRequest_({
+    operation: "start", key: "a".repeat(64), reference: "APX-ABCD1234", product: "both", source: "ad",
+    token: "test-only-token", details: { name: "Example", email: "example@example.com", zip: "01234", consent: false }, ...overrides,
+  });
+  const rows = (name) => {
+    const [headers, ...data] = sheets.get(name).rows;
+    return data.map((row) => Object.fromEntries(headers.map((header, i) => [header, row[i]])));
+  };
+  return { request, rows, email, context };
+}
+
+test("the shared Apps Script still dispatches existing payment and auto update requests", () => {
+  const { context } = fixture();
+  context.agentAppendPaymentHistory_ = (body) => ({ ok: true, invoice: body.stripeInvoiceId });
+  context.agentListPaymentsForLead_ = (leadId) => ({ ok: true, leadId });
+  context.agentUpdateLead_ = (id, patch) => ({ ok: true, id, patch });
+  const post = (body) => context.doPost({
+    postData: { type: "application/json", contents: JSON.stringify({ agent: 1, ...body }) },
+  });
+  const payment = { action: "appendpaymenthistory", stripeInvoiceId: "in_test" };
+  assert.equal(post({ ...payment, secret: "outdated" }).ok, false);
+  assert.deepEqual(post({ ...payment, secret: "test-only" }), { ok: true, invoice: "in_test" });
+  assert.deepEqual(context.doGet({ parameter: { agent: "1", secret: "test-only", action: "listpayments", leadId: "2" } }), { ok: true, leadId: "2" });
+  const patch = { stripeSubscriptionId: "sub_test", billingStatus: "active" };
+  assert.deepEqual(post({ action: "updatelead", secret: "test-only", id: 2, patch }), { ok: true, id: 2, patch });
+});
+
+test("joint intake lands directly in both queues, saves source and sends one receipt", () => {
+  const { request, rows, email } = fixture();
+  assert.equal(request().ok, true);
+  assert.equal(request().ok, true);
+  assert.equal(rows("Leads").length, 1);
+  assert.equal(rows("Build Reviews").length, 1);
+  assert.equal(rows("Leads")[0].Status, "New");
+  assert.equal(rows("Build Reviews")[0].Status, "New Build Review");
+  assert.equal(rows("Build Reviews")[0].Source, "ad");
+  assert.equal(rows("Leads")[0].ZIP, "01234");
+  assert.equal(email.filter((message) => message[0] === "example@example.com").length, 1);
+});
+
+test("build-only start does not create an auto lead and cannot complete the auto form", () => {
+  const { request, rows } = fixture();
+  assert.equal(request({ product: "build" }).ok, true);
+  assert.equal(rows("Leads").length, 0);
+  assert.equal(rows("Build Reviews").length, 1);
+  assert.match(request({ operation: "complete", resume: true, kind: "auto" }).issue, /not for that review/);
+});
+
+test("resuming updates the exact product without replacing agent status or duplicating rows", () => {
+  const { request, rows } = fixture();
+  request();
+  assert.equal(request({ operation: "load", kind: "auto" }).draft.email, "example@example.com");
+  assert.equal(request({ operation: "complete", kind: "auto", resume: true, details: {
+    name: "Example", email: "example@example.com", zip: "01234", dob: "1990-01-02", year: "2017", make: "Volvo", model: "S60",
+  } }).ok, true);
+  assert.equal(rows("Leads").length, 1);
+  assert.equal(rows("Leads")[0].DOB, "1990-01-02");
+  assert.equal(rows("Leads")[0].Status, "New");
+  assert.equal(request({ operation: "load" }).status.auto.canContinue, false);
+  assert.equal(request({ operation: "load" }).status.build.canContinue, true);
+});
+
+test("agent cross-sell actions add pipeline interest without activating or issuing a policy", () => {
+  const { context, request, rows } = fixture();
+  request({ product: "auto" });
+  context.agentListLeads_ = () => ({ ok: true, rows: [{ id: 2, name: "Example", email: "example@example.com", year: "2017", make: "Volvo", model: "S60" }] });
+  context.agentListBuildReviews_ = () => ({ ok: true, rows: [] });
+  context.agentAppendActivityLog_ = () => {};
+  context.logRow = () => {};
+  const build = context.agentCreateBuildFromAuto_(2);
+  assert.equal(build.ok, true);
+  assert.equal(rows("Build Reviews")[0].Status, "New Build Review");
+
+  context.agentListLeads_ = () => ({ ok: true, rows: [] });
+  context.agentListBuildReviews_ = () => ({ ok: true, rows: [{ id: 2, name: "Example", email: "example@example.com", year: "2017", make: "Volvo", model: "S60" }] });
+  let update;
+  context.agentUpdateLead_ = (_id, patch) => { update = patch; return { ok: true }; };
+  context.agentUpdateBuildReview_ = () => ({ ok: true });
+  assert.equal(context.agentCreateAutoFromBuild_(2).ok, true);
+  assert.equal(update.status, "New");
+  assert.equal(update.policyNumber, undefined);
+});
