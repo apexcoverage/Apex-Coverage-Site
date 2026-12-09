@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
-import { billingPreviewMisconfigured, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
+import { billingPreviewMisconfigured, buildBillingTestEnabled, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
+import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
 import {
+  agentReadAutoBillingLead,
   agentUpdateLead,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
@@ -33,7 +35,8 @@ export async function POST(req: Request) {
     const stripeMode = getStripeModeFromSecretKey(STRIPE_SECRET_KEY!);
 
     const body = await req.json().catch(() => ({}));
-    const { id, stripeSubscriptionId } = body || {};
+    const { id } = body || {};
+    let stripeSubscriptionId = typeof body?.stripeSubscriptionId === "string" ? body.stripeSubscriptionId.trim() : "";
 
     if (!id) {
       return NextResponse.json(
@@ -50,11 +53,17 @@ export async function POST(req: Request) {
       );
     }
 
-    if (
-      !stripeSubscriptionId ||
-      typeof stripeSubscriptionId !== "string" ||
-      !stripeSubscriptionId.trim()
-    ) {
+    const billingTest = buildBillingTestEnabled();
+    if (billingTest) {
+      const lead = await agentReadAutoBillingLead(leadId);
+      const current = lead ? (await findAutoTestBilling(stripe, lead)).current : undefined;
+      if (!current || (stripeSubscriptionId && stripeSubscriptionId !== current.id)) {
+        throw new AutoBillingLookupError("No matching current Auto subscription. Refresh and check the Stripe record.");
+      }
+      stripeSubscriptionId = current.id;
+    }
+
+    if (!stripeSubscriptionId) {
       return NextResponse.json(
         {
           ok: false,
@@ -65,7 +74,7 @@ export async function POST(req: Request) {
       );
     }
 
-    if (isTestStripeKey(STRIPE_SECRET_KEY)) {
+    if (!billingTest && isTestStripeKey(STRIPE_SECRET_KEY)) {
       const linked = await stripe.subscriptions.retrieve(stripeSubscriptionId.trim());
       if (isBuildBillingTag(linked.metadata)) {
         return NextResponse.json({ ok: false, error: "Use Build billing to cancel this subscription." }, { status: 409 });
@@ -83,7 +92,7 @@ export async function POST(req: Request) {
       stripeMode,
       stripeSubscriptionId: subscription.id,
       billingStatus: subscription.cancel_at_period_end
-        ? "canceled"
+        ? (billingTest ? "canceling" : "canceled")
         : subscription.status || "unknown",
       activityNote: "Subscription set to cancel at period end",
     });
@@ -92,12 +101,14 @@ export async function POST(req: Request) {
       ok: true,
       subscriptionId: subscription.id,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
-      currentPeriodEnd:
-        typeof subscription.current_period_end === "number"
+      currentPeriodEnd: billingTest
+        ? (subscription.items.data[0]?.current_period_end ? new Date(subscription.items.data[0].current_period_end * 1000).toISOString() : null)
+        : typeof subscription.current_period_end === "number"
           ? new Date(subscription.current_period_end * 1000).toISOString()
           : null,
     });
   } catch (err: any) {
+    if (err instanceof AutoBillingLookupError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
     console.error("[/api/stripe/cancel-subscription] Error:", err);
     return NextResponse.json(
       { ok: false, error: err?.message || "Unexpected error" },

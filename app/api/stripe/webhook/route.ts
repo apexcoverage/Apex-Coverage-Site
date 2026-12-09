@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
-import { isBuildBillingEvent, isTestStripeKey } from "@/lib/buildBillingTest";
+import { billingInvoiceSubscriptionId, billingStripeId, buildBillingTestEnabled, isBuildBillingEvent, isTestStripeKey } from "@/lib/buildBillingTest";
+import { ownsAutoTestSubscription } from "@/lib/autoStripeBillingTest";
 import {
   agentUpdateLead,
   getStripeModeFromSecretKey,
@@ -175,6 +176,22 @@ async function resolveLeadId(
   return null;
 }
 
+async function resolveInvoiceBilling(stripe: Stripe, invoice: Stripe.Invoice, billingTest: boolean) {
+  const legacy = invoice as Stripe.Invoice & { subscription?: string };
+  const subscriptionId = billingTest ? billingInvoiceSubscriptionId(invoice) : (typeof legacy.subscription === "string" ? legacy.subscription : "");
+  if (billingTest && subscriptionId) {
+    const sub = await stripe.subscriptions.retrieve(subscriptionId);
+    const id = parseLeadId(sub.metadata.leadId);
+    // A shared Stripe customer is not proof that an invoice belongs to this Auto plan.
+    return {
+      leadId: id && ownsAutoTestSubscription(sub, id, billingStripeId(invoice.customer)) ? id : null,
+      subscriptionId,
+      pendingCancel: sub.cancel_at_period_end,
+    };
+  }
+  return { leadId: await resolveLeadId(stripe, invoice), subscriptionId, pendingCancel: false };
+}
+
 export async function POST(req: Request) {
   try {
     if (!STRIPE_WEBHOOK_SECRET) {
@@ -220,6 +237,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ received: true });
     }
     if (!event.livemode) await requireBillingPreviewSheet();
+    const billingTest = !event.livemode && buildBillingTestEnabled();
 
     switch (event.type) {
       case "checkout.session.completed": {
@@ -235,9 +253,8 @@ export async function POST(req: Request) {
           };
 
           if (session.mode === "subscription") {
-            if (typeof session.subscription === "string") {
-              patch.stripeSubscriptionId = session.subscription;
-            }
+            const subscriptionId = billingTest ? billingStripeId(session.subscription) : (typeof session.subscription === "string" ? session.subscription : "");
+            if (subscriptionId) patch.stripeSubscriptionId = subscriptionId;
             patch.billingStatus = "active";
             patch.activityNote = "Monthly billing checkout completed";
           } else {
@@ -295,14 +312,13 @@ export async function POST(req: Request) {
 
       case "invoice.paid": {
         const invoice = event.data.object as Stripe.Invoice;
-        const leadId = await resolveLeadId(stripe, invoice);
+        const { leadId, subscriptionId, pendingCancel } = await resolveInvoiceBilling(stripe, invoice, billingTest);
         const chargeType = getChargeType(invoice);
 
         if (leadId) {
           const amountText = formatAmountFromCents(invoice.amount_paid);
           const amountLabel = formatAmountForActivity(invoice.amount_paid);
-          const isSubscriptionInvoice =
-            typeof invoice.subscription === "string" && !!invoice.subscription;
+          const isSubscriptionInvoice = !!subscriptionId;
 
           let activityNote = "";
 
@@ -324,16 +340,13 @@ export async function POST(req: Request) {
             stripeMode,
             stripeCustomerId:
               typeof invoice.customer === "string" ? invoice.customer : undefined,
-            stripeSubscriptionId:
-              typeof invoice.subscription === "string"
-                ? invoice.subscription
-                : undefined,
+            stripeSubscriptionId: subscriptionId || undefined,
             lastInvoiceStatus: invoice.status || "paid",
             lastPaymentDate: new Date(
               ((invoice.status_transitions?.paid_at as number | null) ||
                 Math.floor(Date.now() / 1000)) * 1000
             ).toISOString(),
-            billingStatus: isSubscriptionInvoice ? "active" : "paid",
+            billingStatus: pendingCancel ? "canceling" : isSubscriptionInvoice ? "active" : "paid",
             activityNote,
           });
 
@@ -342,10 +355,7 @@ export async function POST(req: Request) {
             customerName: "",
             stripeCustomerId:
               typeof invoice.customer === "string" ? invoice.customer : "",
-            stripeSubscriptionId:
-              typeof invoice.subscription === "string"
-                ? invoice.subscription
-                : "",
+            stripeSubscriptionId: subscriptionId,
             stripeInvoiceId: invoice.id || "",
             stripePaymentIntentId:
               typeof invoice.payment_intent === "string"
@@ -369,7 +379,7 @@ export async function POST(req: Request) {
             {
               invoiceId: invoice.id,
               customer: invoice.customer,
-              subscription: invoice.subscription,
+              subscription: subscriptionId,
               metadata: invoice.metadata,
             }
           );
@@ -379,14 +389,13 @@ export async function POST(req: Request) {
 
       case "invoice.payment_failed": {
         const invoice = event.data.object as Stripe.Invoice;
-        const leadId = await resolveLeadId(stripe, invoice);
+        const { leadId, subscriptionId, pendingCancel } = await resolveInvoiceBilling(stripe, invoice, billingTest);
         const chargeType = getChargeType(invoice);
 
         if (leadId) {
           const amountText = formatAmountFromCents(invoice.amount_due);
           const amountLabel = formatAmountForActivity(invoice.amount_due);
-          const isSubscriptionInvoice =
-            typeof invoice.subscription === "string" && !!invoice.subscription;
+          const isSubscriptionInvoice = !!subscriptionId;
 
           let activityNote = "";
 
@@ -408,12 +417,9 @@ export async function POST(req: Request) {
             stripeMode,
             stripeCustomerId:
               typeof invoice.customer === "string" ? invoice.customer : undefined,
-            stripeSubscriptionId:
-              typeof invoice.subscription === "string"
-                ? invoice.subscription
-                : undefined,
+            stripeSubscriptionId: subscriptionId || undefined,
             lastInvoiceStatus: invoice.status || "open",
-            billingStatus: "past_due",
+            billingStatus: pendingCancel ? "canceling" : "past_due",
             activityNote,
           });
 
@@ -422,10 +428,7 @@ export async function POST(req: Request) {
             customerName: "",
             stripeCustomerId:
               typeof invoice.customer === "string" ? invoice.customer : "",
-            stripeSubscriptionId:
-              typeof invoice.subscription === "string"
-                ? invoice.subscription
-                : "",
+            stripeSubscriptionId: subscriptionId,
             stripeInvoiceId: invoice.id || "",
             stripePaymentIntentId:
               typeof invoice.payment_intent === "string"
@@ -449,7 +452,7 @@ export async function POST(req: Request) {
             {
               invoiceId: invoice.id,
               customer: invoice.customer,
-              subscription: invoice.subscription,
+              subscription: subscriptionId,
               metadata: invoice.metadata,
             }
           );
@@ -481,6 +484,7 @@ export async function POST(req: Request) {
             billingStatus:
               event.type === "customer.subscription.deleted"
                 ? "canceled"
+                : billingTest && sub.cancel_at_period_end ? "canceling"
                 : sub.status || "unknown",
             activityNote,
           });

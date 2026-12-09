@@ -75,6 +75,16 @@ export async function agentListLeads() {
   return getAgentAction("listLeads");
 }
 
+export async function agentReadAutoBillingLead(id: number) {
+  const { rows } = await agentListLeads();
+  const lead = Array.isArray(rows) ? rows.find((row) => Number(row.id) === id) : null;
+  return lead ? {
+    id, email: String(lead.email || ""),
+    stripeCustomerId: String(lead.stripeCustomerId || ""),
+    stripeSubscriptionId: String(lead.stripeSubscriptionId || ""),
+  } : null;
+}
+
 export async function agentListBuildReviews() {
   return getAgentAction("listBuildReviews");
 }

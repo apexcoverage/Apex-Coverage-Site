@@ -33,6 +33,11 @@ export function billingStripeId(value: unknown): string {
   return typeof value === "string" ? value : value && typeof value === "object" && "id" in value && typeof value.id === "string" ? value.id : "";
 }
 
+export function billingInvoiceSubscriptionId(invoice: Stripe.Invoice) {
+  const legacy = invoice as Stripe.Invoice & { subscription?: string | Stripe.Subscription | null };
+  return billingStripeId(invoice.parent?.subscription_details?.subscription || legacy.subscription);
+}
+
 export function isBuildBillingTag(metadata?: Stripe.Metadata | null, key?: string) {
   const tag = metadata?.[BUILD_BILLING_TAG];
   return key === undefined ? Boolean(tag) : tag === key;
@@ -48,9 +53,8 @@ export function buildSubscriptionCanRestart(status: Stripe.Subscription.Status) 
 
 export async function isBuildBillingInvoice(stripe: Stripe, invoice: Stripe.Invoice, cache?: Map<string, Promise<boolean>>) {
   const parent = invoice.parent?.subscription_details;
-  const legacy = invoice as Stripe.Invoice & { subscription?: string | Stripe.Subscription | null };
   if (isBuildBillingTag(invoice.metadata) || isBuildBillingTag(parent?.metadata)) return true;
-  const id = billingStripeId(parent?.subscription || legacy.subscription);
+  const id = billingInvoiceSubscriptionId(invoice);
   if (!id) return false;
   const lookup = () => stripe.subscriptions.retrieve(id).then((subscription) => isBuildBillingTag(subscription.metadata));
   if (!cache) return lookup();

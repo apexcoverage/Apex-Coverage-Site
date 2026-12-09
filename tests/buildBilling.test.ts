@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type Stripe from "stripe";
-import { billingPreviewMisconfigured, BUILD_BILLING_TAG, buildBillingTestEnabled, buildPremiumCents, isBuildBillingEvent, isBuildBillingInvoice } from "../lib/buildBillingTest";
+import { billingInvoiceSubscriptionId, billingPreviewMisconfigured, BUILD_BILLING_TAG, buildBillingTestEnabled, buildPremiumCents, isBuildBillingEvent, isBuildBillingInvoice } from "../lib/buildBillingTest";
+import { findAutoTestBilling, findLatestAutoTestCheckout, ownsAutoTestSubscription } from "../lib/autoStripeBillingTest";
 import { getSharedBillingTestCustomer, readBuildTestBilling, startBuildTestCheckout } from "../lib/buildStripeBilling";
 
 const email = "agent-test@example.test";
@@ -50,7 +51,7 @@ function fixture() {
 }
 
 function subscription(id: string, status: Stripe.Subscription.Status, metadata: Stripe.Metadata, cents = 3700, period = 1893456000) {
-  return { id, status, metadata, items: { data: [{ price: { unit_amount: cents }, current_period_end: period }] } } as Stripe.Subscription;
+  return { id, status, metadata, customer: "cus_test", livemode: false, items: { data: [{ price: { unit_amount: cents }, current_period_end: period }] } } as Stripe.Subscription;
 }
 
 test("Build billing cannot operate with a live key or on Vercel Production", () => {
@@ -133,10 +134,63 @@ test("Build events do not enter Auto webhook processing or manual sync", async (
   const modern = { parent: { subscription_details: { subscription: "sub_build", metadata: buildMetadata } } } as unknown as Stripe.Invoice;
   const legacy = { subscription: "sub_build", customer: "cus_test" } as unknown as Stripe.Invoice;
   const legacyAuto = { subscription: "sub_auto", customer: "cus_test" } as unknown as Stripe.Invoice;
+  assert.equal(billingInvoiceSubscriptionId(modern), "sub_build");
+  assert.equal(billingInvoiceSubscriptionId(legacyAuto), "sub_auto");
   assert.equal(await isBuildBillingEvent(f.stripe, { type: "invoice.paid", data: { object: modern } } as Stripe.Event), true);
   const cache = new Map<string, Promise<boolean>>();
   assert.equal(await isBuildBillingInvoice(f.stripe, legacy, cache), true);
   assert.equal(await isBuildBillingInvoice(f.stripe, legacy, cache), true);
   assert.equal(await isBuildBillingInvoice(f.stripe, legacyAuto, cache), false);
   assert.equal(f.reads(), 2);
+});
+
+test("Auto state recovers a missing sheet subscription ID without adopting Build", async () => {
+  const f = fixture();
+  const customer = await getSharedBillingTestCustomer(f.stripe, email, []);
+  const build = subscription("sub_build", "active", { ...buildMetadata, leadId: "8" });
+  const auto = subscription("sub_auto", "active", { leadId: "8" }, 8900);
+  f.plans.push(build, auto, subscription("sub_other_auto", "active", { leadId: "12" }));
+  const lead = { id: 8, email, stripeCustomerId: customer.id, stripeSubscriptionId: "" };
+  const state = await findAutoTestBilling(f.stripe, lead);
+  assert.equal(state.current?.id, "sub_auto");
+  assert.deepEqual(state.subscriptions.map((plan) => plan.id), ["sub_auto"]);
+  assert.equal(ownsAutoTestSubscription(build, 8, customer.id), false);
+  assert.equal(ownsAutoTestSubscription(auto, 8, "cus_unmatched"), false);
+  await assert.rejects(findAutoTestBilling(f.stripe, { ...lead, stripeSubscriptionId: "sub_build" }), /cannot be safely linked/);
+  await assert.rejects(findAutoTestBilling(f.stripe, { ...lead, email: "different@example.test" }), /does not match/);
+});
+
+test("a scheduled Auto cancellation still blocks another monthly signup until the plan ends", async () => {
+  const f = fixture();
+  const customer = await getSharedBillingTestCustomer(f.stripe, email, []);
+  const lead = { id: 8, email, stripeCustomerId: customer.id };
+  const auto = subscription("sub_auto", "active", { leadId: "8" });
+  auto.cancel_at_period_end = true;
+  f.plans.push(auto, subscription("sub_build", "active", buildMetadata));
+  assert.equal((await findAutoTestBilling(f.stripe, lead)).current?.cancel_at_period_end, true);
+  auto.status = "canceled";
+  assert.equal((await findAutoTestBilling(f.stripe, lead)).current, undefined);
+});
+
+test("Auto renewal status refuses ambiguous or untagged current subscriptions", async () => {
+  const f = fixture();
+  const customer = await getSharedBillingTestCustomer(f.stripe, email, []);
+  const lead = { id: 8, email, stripeCustomerId: customer.id };
+  f.plans.push(subscription("sub_auto", "active", { leadId: "8" }));
+  f.plans.push(subscription("sub_auto_dupe", "incomplete", { leadId: "8" }));
+  await assert.rejects(findAutoTestBilling(f.stripe, lead), /Multiple Auto subscriptions/);
+  f.plans.pop();
+  f.plans.push(subscription("sub_untagged", "active", {}));
+  await assert.rejects(findAutoTestBilling(f.stripe, lead), /cannot be safely linked/);
+});
+
+test("a pending Build checkout never becomes the Auto checkout", async () => {
+  const f = fixture();
+  f.sessions.push(
+    { id: "cs_build", mode: "subscription", metadata: { ...buildMetadata, leadId: "8" } } as unknown as Stripe.Checkout.Session,
+    { id: "cs_other", mode: "subscription", metadata: { leadId: "12" } } as unknown as Stripe.Checkout.Session,
+    { id: "cs_manual", mode: "payment", metadata: { leadId: "8" } } as unknown as Stripe.Checkout.Session,
+    { id: "cs_auto", mode: "subscription", metadata: { leadId: "8" } } as unknown as Stripe.Checkout.Session,
+  );
+  assert.equal((await findLatestAutoTestCheckout(f.stripe, "cus_test", 8))?.id, "cs_auto");
 });

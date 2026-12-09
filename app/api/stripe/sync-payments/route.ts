@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
-import { billingPreviewMisconfigured, isBuildBillingInvoice, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
+import { billingPreviewMisconfigured, buildBillingTestEnabled, isBuildBillingInvoice, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
+import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
 import {
+  agentReadAutoBillingLead,
   agentUpdateLead,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
@@ -212,6 +214,19 @@ export async function POST(req: Request) {
       );
     }
 
+    let subscriptionStatus = "";
+    const billingTest = buildBillingTestEnabled();
+    let ownedAutoIds: Set<string> | undefined;
+    if (billingTest) {
+      const lead = await agentReadAutoBillingLead(leadId);
+      if (!lead) throw new AutoBillingLookupError("Auto record not found.");
+      const state = await findAutoTestBilling(stripe, lead);
+      stripeCustomerId = state.customerId;
+      stripeSubscriptionId = state.current?.id || "";
+      subscriptionStatus = state.current?.cancel_at_period_end ? "canceling" : state.current?.status || state.subscriptions[0]?.status || "";
+      ownedAutoIds = new Set(state.subscriptions.map((subscription) => subscription.id));
+    }
+
     if (!stripeCustomerId && !stripeSubscriptionId) {
       return NextResponse.json(
         {
@@ -223,9 +238,7 @@ export async function POST(req: Request) {
       );
     }
 
-    let subscriptionStatus = "";
-
-    if (stripeSubscriptionId) {
+    if (!billingTest && stripeSubscriptionId) {
       if (isTestStripeKey(STRIPE_SECRET_KEY)) {
         const linked = await stripe.subscriptions.retrieve(stripeSubscriptionId);
         if (isBuildBillingTag(linked.metadata)) {
@@ -243,7 +256,7 @@ export async function POST(req: Request) {
       }
     }
 
-    if (stripeCustomerId) {
+    if (!billingTest && stripeCustomerId) {
       await updateCustomerMetadata(stripe, stripeCustomerId, leadId);
     }
 
@@ -262,7 +275,9 @@ export async function POST(req: Request) {
         const bPaid = Date.parse(paidAtIso(b));
         return aPaid - bPaid;
       });
-    if (isTestStripeKey(STRIPE_SECRET_KEY)) {
+    if (ownedAutoIds) {
+      paidInvoices = paidInvoices.filter((invoice) => ownedAutoIds.has(invoiceSubscriptionId(invoice)));
+    } else if (isTestStripeKey(STRIPE_SECRET_KEY)) {
       const cache = new Map<string, Promise<boolean>>();
       const isBuild = await Promise.all(paidInvoices.map((invoice) => isBuildBillingInvoice(stripe, invoice, cache)));
       paidInvoices = paidInvoices.filter((_, index) => !isBuild[index]);
@@ -340,6 +355,7 @@ export async function POST(req: Request) {
       subscriptionStatus,
     });
   } catch (err: any) {
+    if (err instanceof AutoBillingLookupError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
     console.error("[/api/stripe/sync-payments] Error:", err);
     return NextResponse.json(
       { ok: false, error: err?.message || "Unexpected error" },
