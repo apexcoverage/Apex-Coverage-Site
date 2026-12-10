@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
+import { billingPreviewMisconfigured, buildBillingTestEnabled, isBuildBillingInvoice, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
+import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
+import { liveBuildBillingEnabled } from "@/lib/liveBuildBilling";
 import {
+  agentReadAutoBillingLead,
   agentUpdateLead,
   getStripeModeFromSecretKey,
+  requireBillingPreviewSheet,
 } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
@@ -147,6 +152,7 @@ async function appendPaymentHistory(entry: {
       data?.error || text || res.statusText || "Payment history append failed"
     );
   }
+  return data.duplicate !== true;
 }
 
 async function updateCustomerMetadata(
@@ -187,7 +193,11 @@ async function updateSubscriptionMetadata(
 export async function POST(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
+  if (billingPreviewMisconfigured()) {
+    return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
+  }
   try {
+    await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
     const stripeMode = getStripeModeFromSecretKey(STRIPE_SECRET_KEY!);
     const body = await req.json().catch(() => ({}));
@@ -206,6 +216,20 @@ export async function POST(req: Request) {
       );
     }
 
+    let subscriptionStatus = "";
+    const billingTest = buildBillingTestEnabled();
+    const isolateBuild = liveBuildBillingEnabled() || isTestStripeKey(STRIPE_SECRET_KEY);
+    let ownedAutoIds: Set<string> | undefined;
+    if (billingTest) {
+      const lead = await agentReadAutoBillingLead(leadId);
+      if (!lead) throw new AutoBillingLookupError("Auto record not found.");
+      const state = await findAutoTestBilling(stripe, lead);
+      stripeCustomerId = state.customerId;
+      stripeSubscriptionId = state.current?.id || "";
+      subscriptionStatus = state.current?.cancel_at_period_end ? "canceling" : state.current?.status || state.subscriptions[0]?.status || "";
+      ownedAutoIds = new Set(state.subscriptions.map((subscription) => subscription.id));
+    }
+
     if (!stripeCustomerId && !stripeSubscriptionId) {
       return NextResponse.json(
         {
@@ -217,9 +241,13 @@ export async function POST(req: Request) {
       );
     }
 
-    let subscriptionStatus = "";
-
-    if (stripeSubscriptionId) {
+    if (!billingTest && stripeSubscriptionId) {
+      if (isolateBuild) {
+        const linked = await stripe.subscriptions.retrieve(stripeSubscriptionId);
+        if (isBuildBillingTag(linked.metadata)) {
+          return NextResponse.json({ ok: false, error: "Use the Build billing panel for this subscription." }, { status: 409 });
+        }
+      }
       const subscription = await updateSubscriptionMetadata(
         stripe,
         stripeSubscriptionId,
@@ -231,7 +259,7 @@ export async function POST(req: Request) {
       }
     }
 
-    if (stripeCustomerId) {
+    if (!billingTest && stripeCustomerId) {
       await updateCustomerMetadata(stripe, stripeCustomerId, leadId);
     }
 
@@ -243,13 +271,20 @@ export async function POST(req: Request) {
     }
 
     const invoiceList = await stripe.invoices.list(invoiceParams as any);
-    const paidInvoices = invoiceList.data
+    let paidInvoices = invoiceList.data
       .filter((invoice) => invoice.status === "paid" && invoice.amount_paid > 0)
       .sort((a, b) => {
         const aPaid = Date.parse(paidAtIso(a));
         const bPaid = Date.parse(paidAtIso(b));
         return aPaid - bPaid;
       });
+    if (ownedAutoIds) {
+      paidInvoices = paidInvoices.filter((invoice) => ownedAutoIds.has(invoiceSubscriptionId(invoice)));
+    } else if (isolateBuild) {
+      const cache = new Map<string, Promise<boolean>>();
+      const isBuild = await Promise.all(paidInvoices.map((invoice) => isBuildBillingInvoice(stripe, invoice, cache)));
+      paidInvoices = paidInvoices.filter((_, index) => !isBuild[index]);
+    }
 
     const existingRows = await callAgentListPayments(leadId);
     const existingInvoiceIds = new Set(
@@ -275,7 +310,7 @@ export async function POST(req: Request) {
 
       if (alreadySynced) continue;
 
-      await appendPaymentHistory({
+      const written = await appendPaymentHistory({
         leadId,
         customerName: "",
         stripeCustomerId:
@@ -296,7 +331,7 @@ export async function POST(req: Request) {
         eventType: "manual_sync_invoice.paid",
       });
 
-      added += 1;
+      if (written) added += 1;
     }
 
     const latestPaymentDate = latestInvoice ? paidAtIso(latestInvoice) : "";
@@ -323,6 +358,7 @@ export async function POST(req: Request) {
       subscriptionStatus,
     });
   } catch (err: any) {
+    if (err instanceof AutoBillingLookupError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
     console.error("[/api/stripe/sync-payments] Error:", err);
     return NextResponse.json(
       { ok: false, error: err?.message || "Unexpected error" },

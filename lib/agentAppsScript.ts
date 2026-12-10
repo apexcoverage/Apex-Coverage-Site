@@ -1,5 +1,6 @@
 // lib/agentAppsScript.ts
 import "server-only";
+import { buildBillingTestEnabled } from "./buildBillingTest";
 
 const AGENT_URL =
   process.env.APPSCRIPT_AGENT_WEBHOOK_URL ||
@@ -74,8 +75,30 @@ export async function agentListLeads() {
   return getAgentAction("listLeads");
 }
 
+export async function agentReadAutoBillingLead(id: number) {
+  const { rows } = await agentListLeads();
+  const lead = Array.isArray(rows) ? rows.find((row) => Number(row.id) === id) : null;
+  return lead ? {
+    id, email: String(lead.email || ""),
+    stripeCustomerId: String(lead.stripeCustomerId || ""),
+    stripeSubscriptionId: String(lead.stripeSubscriptionId || ""),
+  } : null;
+}
+
 export async function agentListBuildReviews() {
   return getAgentAction("listBuildReviews");
+}
+
+export async function agentBuildBillingTest(payload: Record<string, unknown>) {
+  return postAgentAction("buildbillingtest", payload);
+}
+
+export async function agentBuildBillingLive(payload: Record<string, unknown>) {
+  return postAgentAction("buildbillinglive", payload);
+}
+
+export async function requireBillingPreviewSheet() {
+  if (buildBillingTestEnabled()) await agentBuildBillingTest({ mode: "ready" });
 }
 
 export async function agentUpdateLead(id: number, patch: Record<string, any>) {

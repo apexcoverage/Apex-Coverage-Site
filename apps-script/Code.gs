@@ -7,7 +7,7 @@ const BUILD_REVIEWS_TAB = 'Build Reviews'; // tab where modified vehicle protect
 const DOCUMENT_UPLOADS_TAB = 'Document Uploads'; // tab where agent-assisted customer uploads are stored
 const LOG_SHEET   = 'Logs';    // optional log tab (auto-created if missing)
 const PAYMENTS_TAB = 'Payments'; // persistent Stripe payment / billing history
-const BUILD_REVIEW_FIX_VERSION = '2026-12-02-interest-intake-v1';
+const BUILD_REVIEW_FIX_VERSION = '2026-12-09-billing-pilot-v1';
 
 // Email branding / routing (LEADS / QUOTES)
 const BRAND            = 'Apex Coverage';
@@ -838,10 +838,35 @@ function getPaymentsSheet_() {
   return sh;
 }
 
-function agentAppendPaymentHistory_(entry) {
-  var sh = getPaymentsSheet_();
+function apexPaymentOutcome_(status) {
+  var value = String(status || '').trim().toLowerCase();
+  if (['paid', 'succeeded', 'complete', 'completed'].indexOf(value) !== -1) return 'paid';
+  if (['failed', 'open', 'unpaid', 'past_due'].indexOf(value) !== -1) return 'failed';
+  return value;
+}
 
-  sh.appendRow([
+function agentAppendPaymentHistory_(entry) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var sh = getPaymentsSheet_();
+    var invoice = String(entry.stripeInvoiceId || '').trim();
+    var intent = String(entry.stripePaymentIntentId || '').trim();
+    var outcome = apexPaymentOutcome_(entry.status);
+    if ((invoice || intent) && outcome && sh.getLastRow() > 1) {
+      // Match webhook retries and manual sync by the payment's Stripe identity and outcome.
+      var rows = sh.getRange(2, 2, sh.getLastRow() - 1, 10).getDisplayValues();
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        var oldInvoice = String(row[4] || '').trim();
+        var sameInvoice = invoice && oldInvoice === invoice;
+        var sameIntent = intent && String(row[5] || '').trim() === intent && !(invoice && oldInvoice && !sameInvoice);
+        if (!(sameInvoice || sameIntent) || apexPaymentOutcome_(row[9]) !== outcome) continue;
+        if (String(row[0]) !== String(entry.leadId)) return { ok: false, error: 'Payment is linked to a different Auto record.' };
+        return { ok: true, duplicate: true };
+      }
+    }
+    sh.appendRow([
     entry.timestamp || nowEtIsoString_(),
     entry.leadId || "",
     entry.customerName || "",
@@ -855,9 +880,12 @@ function agentAppendPaymentHistory_(entry) {
     entry.status || "",
     entry.receiptUrl || "",
     entry.eventType || ""
-  ]);
-
-  return { ok: true };
+    ]);
+    SpreadsheetApp.flush();
+    return { ok: true, duplicate: false };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function agentListPaymentsForLead_(leadId) {
@@ -1307,6 +1335,94 @@ function agentListBuildReviews_() {
   return { ok: true, rows: rows };
 }
 
+function apexBuildBillingTest_(body) {
+  return apexBuildBilling_(body, false);
+}
+
+function apexBuildBilling_(body, live) {
+  const properties = PropertiesService.getScriptProperties();
+  const testOn = properties.getProperty('APEX_BUILD_BILLING_TEST') === '1';
+  const liveOn = properties.getProperty('APEX_BUILD_BILLING_LIVE') === '1';
+  if (live ? !liveOn || testOn : !testOn || liveOn) {
+    return { ok: false, error: 'Build billing is not enabled for this sheet and mode.' };
+  }
+  if (body.mode === 'ready') return { ok: true };
+  const id = Number(body.id);
+  const mode = String(body.mode || '');
+  if (!Number.isInteger(id) || id < 2 || ['read', 'reserve', 'bind'].indexOf(mode) === -1) {
+    return { ok: false, error: 'Invalid Build billing request.' };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = SpreadsheetApp.getActive().getSheetByName(BUILD_REVIEWS_TAB);
+    if (!sh || id > sh.getLastRow()) return { ok: false, error: 'Build record not found.' };
+    const width = sh.getLastColumn();
+    const header = sh.getRange(1, 1, 1, width).getDisplayValues()[0]
+      .map(function(value) { return String(value).trim().toLowerCase(); });
+    const row = sh.getRange(id, 1, 1, width).getDisplayValues()[0];
+    const read = function(name) { return String(row[header.indexOf(name.toLowerCase())] || '').trim(); };
+    const prefix = live ? '' : 'Test ';
+    const state = {
+      id: id,
+      email: read('Email').toLowerCase(),
+      vin: read('VIN').toUpperCase(),
+      status: read('Status'),
+      key: read(prefix + 'Build Billing Key'),
+      customerId: read(prefix + 'Build Stripe Customer ID'),
+      premiumCents: read(prefix + 'Build Monthly Premium Cents')
+    };
+    if (mode === 'read') return { ok: true, record: state };
+    if (!state.email || body.email !== state.email || !/^[A-HJ-NPR-Z0-9]{17}$/.test(state.vin) || body.vin !== state.vin) {
+      return { ok: false, error: 'The Build record changed. Reload and verify its email and VIN.' };
+    }
+    if (!['active', 'won', 'customer'].includes(state.status.toLowerCase())) {
+      return { ok: false, error: 'Activate the Build plan before starting billing.' };
+    }
+    const write = function(name, value) {
+      let column = header.indexOf(name.toLowerCase()) + 1;
+      if (!column) {
+        apexAppendHeader_(sh, name);
+        column = sh.getLastColumn();
+        header.push(name.toLowerCase());
+      }
+      sh.getRange(id, column).setValue(value);
+    };
+    if (mode === 'reserve' && !state.key) {
+      if (live && sh.getLastRow() > 2) {
+        const rows = sh.getRange(2, 1, sh.getLastRow() - 1, width).getDisplayValues();
+        const emailCol = header.indexOf('email'), vinCol = header.indexOf('vin');
+        const existing = rows.some(function(other, offset) {
+          return offset + 2 !== id && String(other[emailCol]).trim().toLowerCase() === state.email &&
+            String(other[vinCol]).trim().toUpperCase() === state.vin;
+        });
+        if (existing) return { ok: false, error: 'Multiple Build records match this email and vehicle. Review the records before billing.' };
+      }
+      state.key = Utilities.getUuid();
+      write(prefix + 'Build Billing Key', state.key);
+    }
+    if (mode === 'bind') {
+      const customerId = String(body.customerId || '');
+      const cents = body.premiumCents;
+      if (!state.key || body.key !== state.key || !/^cus_[A-Za-z0-9]+$/.test(customerId) ||
+          (state.customerId && state.customerId !== customerId) ||
+          (cents !== undefined && (!Number.isInteger(cents) || cents < 50 || cents > 99999999))) {
+        return { ok: false, error: 'The Build billing record could not be matched.' };
+      }
+      if (!state.customerId) write(prefix + 'Build Stripe Customer ID', customerId);
+      state.customerId = customerId;
+      if (cents !== undefined) {
+        write(prefix + 'Build Monthly Premium Cents', cents);
+        state.premiumCents = String(cents);
+      }
+    }
+    SpreadsheetApp.flush();
+    return { ok: true, record: state };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function agentUpdateBuildReview_(id, patch) {
   const ss = SpreadsheetApp.getActive();
   const sh = ss.getSheetByName(BUILD_REVIEWS_TAB);
@@ -1403,6 +1519,11 @@ function agentDeleteBuildReview_(id) {
   if (!sh) return { ok: false, error: "Missing Build Reviews sheet" };
   if (!id || id < 2) return { ok: false, error: "Invalid id" };
   if (id > sh.getLastRow()) return { ok: false, error: "Build review row not found" };
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
+  const billingCol = headers.findIndex(function(value) { return String(value).trim().toLowerCase() === 'build stripe customer id'; });
+  if (billingCol >= 0 && sh.getRange(Number(id), billingCol + 1).getDisplayValues()[0][0]) {
+    return { ok: false, error: "Keep this Build record for its billing history. Do not delete it." };
+  }
 
   sh.deleteRow(Number(id));
   logRow("agentDeleteBuildReview", { id: id });
@@ -2247,6 +2368,8 @@ function doPost(e) {
         'appendpaymenthistory',
         'sendcoveragepdf',
         'convertcoveragepdf',
+        'buildbillingtest',
+        'buildbillinglive',
         'interestrequest'
       ];
       if (body.agent == 1 && agentActions.indexOf(action) === -1) {
@@ -2259,6 +2382,8 @@ function doPost(e) {
         }
 
         if (action === 'interestrequest') return respond(apexInterestRequest_(body));
+        if (action === 'buildbillingtest') return respond(apexBuildBillingTest_(body));
+        if (action === 'buildbillinglive') return respond(apexBuildBilling_(body, true));
 
         if (action === 'updatelead') {
           var id = Number(body.id);

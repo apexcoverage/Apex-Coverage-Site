@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
-import { agentUpdateLead } from "@/lib/agentAppsScript";
+import { billingPreviewMisconfigured } from "@/lib/buildBillingTest";
+import { agentUpdateLead, requireBillingPreviewSheet } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +20,11 @@ function mustGetStripe() {
 export async function POST(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
+  if (billingPreviewMisconfigured()) {
+    return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
+  }
   try {
+    await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
 
     const body = await req.json().catch(() => ({}));
