@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
 import { billingPreviewMisconfigured } from "@/lib/buildBillingTest";
+import { liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
 import { agentUpdateLead, requireBillingPreviewSheet } from "@/lib/agentAppsScript";
 
 export const runtime = "nodejs";
@@ -23,6 +24,7 @@ export async function POST(req: Request) {
   if (billingPreviewMisconfigured()) {
     return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
   }
+  if (liveStripeOutsideProduction()) return NextResponse.json({ ok: false, error: "Live billing is available only on the production site." }, { status: 403 });
   try {
     await requireBillingPreviewSheet();
     const stripe = mustGetStripe();

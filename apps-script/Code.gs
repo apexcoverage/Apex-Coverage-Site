@@ -7,7 +7,7 @@ const BUILD_REVIEWS_TAB = 'Build Reviews'; // tab where modified vehicle protect
 const DOCUMENT_UPLOADS_TAB = 'Document Uploads'; // tab where agent-assisted customer uploads are stored
 const LOG_SHEET   = 'Logs';    // optional log tab (auto-created if missing)
 const PAYMENTS_TAB = 'Payments'; // persistent Stripe payment / billing history
-const BUILD_REVIEW_FIX_VERSION = '2026-12-09-billing-pilot-v1';
+const BUILD_REVIEW_FIX_VERSION = '2026-12-10-separate-billing-v1';
 
 // Email branding / routing (LEADS / QUOTES)
 const BRAND            = 'Apex Coverage';
@@ -992,6 +992,7 @@ function agentListLeads_() {
   const requestReferenceCol = headerNorm.indexOf(norm("Request Reference"));
   const followUpDateCol = headerNorm.indexOf(norm("Agent Follow Up Date"));
   const documentsReceivedCol = headerNorm.indexOf(norm("Agent Documents Received"));
+  const billingTrackCol = headerNorm.indexOf(norm("Billing Track"));
 
   const vals = sh.getDataRange().getValues();
   if (vals.length < 2) return { ok: true, rows: [] };
@@ -1047,6 +1048,7 @@ function agentListLeads_() {
       requestReference: String(row[requestReferenceCol] || ""),
       followUpDate: apexAgentDate_(row[followUpDateCol]),
       documentsReceived: safeString_(row[documentsReceivedCol]),
+      billingTrack: safeString_(row[billingTrackCol]),
 
       stripeCustomerId: String(row[stripeCustomerIdCol] || ""),
       stripeSubscriptionId: String(row[stripeSubscriptionIdCol] || ""),
@@ -1148,6 +1150,7 @@ function agentUpdateLead_(id, patch) {
     cardvehicles: cardVehiclesCol1,
     followupdate: ensureCol1("Agent Follow Up Date"),
     documentsreceived: ensureCol1("Agent Documents Received"),
+    billingtrack: ensureCol1("Billing Track"),
   };
 
   Object.keys(patch || {}).forEach(function (k) {
@@ -1265,7 +1268,10 @@ function agentListBuildReviews_() {
     source: colAny(["Source"]),
     requestReference: colAny(["Request Reference"]),
     followUpDate: colAny(["Agent Follow Up Date"]),
-    documentsReceived: colAny(["Agent Documents Received"])
+    documentsReceived: colAny(["Agent Documents Received"]),
+    billingTrack: colAny(["Billing Track"]),
+    buildBillingKey: colAny(["Build Billing Key"]),
+    buildStripeCustomerId: colAny(["Build Stripe Customer ID"])
   };
 
   const vals = sh.getDataRange().getValues();
@@ -1328,7 +1334,10 @@ function agentListBuildReviews_() {
       activityLog: safeString_(row[activityLogCol]),
       requestReference: read(row, "requestReference"),
       followUpDate: idx.followUpDate < 0 ? "" : apexAgentDate_(row[idx.followUpDate]),
-      documentsReceived: read(row, "documentsReceived")
+      documentsReceived: read(row, "documentsReceived"),
+      billingTrack: read(row, "billingTrack"),
+      buildBillingKey: read(row, "buildBillingKey"),
+      buildStripeCustomerId: read(row, "buildStripeCustomerId")
     });
   }
 
@@ -1342,8 +1351,7 @@ function apexBuildBillingTest_(body) {
 function apexBuildBilling_(body, live) {
   const properties = PropertiesService.getScriptProperties();
   const testOn = properties.getProperty('APEX_BUILD_BILLING_TEST') === '1';
-  const liveOn = properties.getProperty('APEX_BUILD_BILLING_LIVE') === '1';
-  if (live ? !liveOn || testOn : !testOn || liveOn) {
+  if (live ? testOn : !testOn) {
     return { ok: false, error: 'Build billing is not enabled for this sheet and mode.' };
   }
   if (body.mode === 'ready') return { ok: true };
@@ -1461,6 +1469,7 @@ function agentUpdateBuildReview_(id, patch) {
     agent: ensureCol1("Agent"),
     followupdate: ensureCol1("Agent Follow Up Date"),
     documentsreceived: ensureCol1("Agent Documents Received"),
+    billingtrack: ensureCol1("Billing Track"),
     name: ensureCol1("Name"),
     email: ensureCol1("Email"),
     phone: ensureCol1("Phone"),

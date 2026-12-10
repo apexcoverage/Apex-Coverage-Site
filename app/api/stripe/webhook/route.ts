@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { billingInvoiceSubscriptionId, billingStripeId, buildBillingTestEnabled, isBuildBillingEvent, isTestStripeKey } from "@/lib/buildBillingTest";
 import { ownsAutoTestSubscription } from "@/lib/autoStripeBillingTest";
-import { liveBuildBillingEnabled } from "@/lib/liveBuildBilling";
+import { AUTO_BILLING_TAG, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, liveLegacyBelongsInBuild, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
 import {
   agentUpdateLead,
+  agentLiveBillingRecords,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
 } from "@/lib/agentAppsScript";
@@ -180,8 +181,14 @@ async function resolveLeadId(
 async function resolveInvoiceBilling(stripe: Stripe, invoice: Stripe.Invoice, billingTest: boolean, live: boolean) {
   const legacy = invoice as Stripe.Invoice & { subscription?: string };
   const subscriptionId = billingTest || live ? billingInvoiceSubscriptionId(invoice) : (typeof legacy.subscription === "string" ? legacy.subscription : "");
-  if (billingTest && subscriptionId) {
+  if ((billingTest || live) && subscriptionId) {
     const sub = await stripe.subscriptions.retrieve(subscriptionId);
+    if (live && sub.metadata?.[AUTO_BILLING_TAG]) {
+      const leadId = liveAutoLeadForStripeEvent(await agentLiveBillingRecords(), billingStripeId(invoice.customer), sub.id, sub.metadata);
+      if (!leadId) throw new Error("A live Auto invoice could not be linked to its Stripe customer and plan.");
+      return { leadId, subscriptionId, pendingCancel: sub.cancel_at_period_end };
+    }
+    if (!billingTest) return { leadId: await resolveLeadId(stripe, invoice), subscriptionId, pendingCancel: sub.cancel_at_period_end };
     const id = parseLeadId(sub.metadata.leadId);
     // A shared Stripe customer is not proof that an invoice belongs to this Auto plan.
     return {
@@ -195,6 +202,7 @@ async function resolveInvoiceBilling(stripe: Stripe, invoice: Stripe.Invoice, bi
 
 export async function POST(req: Request) {
   try {
+    if (liveStripeOutsideProduction()) return NextResponse.json({ ok: false, error: "Live payments are handled only by the production site." }, { status: 403 });
     if (!STRIPE_WEBHOOK_SECRET) {
       return NextResponse.json(
         { ok: false, error: "Missing STRIPE_WEBHOOK_SECRET" },
@@ -238,13 +246,43 @@ export async function POST(req: Request) {
     if ((live || (!event.livemode && isTestStripeKey(STRIPE_SECRET_KEY))) && await isBuildBillingEvent(stripe, event)) {
       return NextResponse.json({ received: true });
     }
+    if (live) {
+      const isLegacySubscriptionEvent = async () => {
+        switch (event.type) {
+          case "checkout.session.completed":
+            return event.data.object.mode === "subscription" && !event.data.object.metadata?.[AUTO_BILLING_TAG];
+          case "customer.subscription.updated":
+          case "customer.subscription.deleted":
+            return !event.data.object.metadata?.[AUTO_BILLING_TAG];
+          case "invoice.paid":
+          case "invoice.payment_failed": {
+            const invoice = event.data.object;
+            const subscriptionId = billingInvoiceSubscriptionId(invoice);
+            if (!subscriptionId || invoice.parent?.subscription_details?.metadata?.[AUTO_BILLING_TAG]) return false;
+            return !(await stripe.subscriptions.retrieve(subscriptionId)).metadata?.[AUTO_BILLING_TAG];
+          }
+          default:
+            return false;
+        }
+      };
+      if (await isLegacySubscriptionEvent()) {
+        const object = event.data.object as { customer?: unknown };
+        if (await liveLegacyBelongsInBuild(stripe, await agentLiveBillingRecords(), billingStripeId(object.customer))) {
+          return NextResponse.json({ received: true });
+        }
+      }
+    }
     if (!event.livemode) await requireBillingPreviewSheet();
     const billingTest = !event.livemode && buildBillingTestEnabled();
 
     switch (event.type) {
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
-        const leadId = await resolveLeadId(stripe, session);
+        const taggedAuto = live && session.mode === "subscription" && session.metadata?.[AUTO_BILLING_TAG];
+        const leadId = taggedAuto
+          ? liveAutoLeadForStripeEvent(await agentLiveBillingRecords(), billingStripeId(session.customer), billingStripeId(session.subscription), session.metadata)
+          : await resolveLeadId(stripe, session);
+        if (taggedAuto && !leadId) throw new Error("A live Auto checkout could not be linked to its record.");
         const chargeType = getChargeType(session);
 
         if (leadId) {
@@ -465,7 +503,11 @@ export async function POST(req: Request) {
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
         const sub = event.data.object as Stripe.Subscription;
-        const leadId = await resolveLeadId(stripe, sub);
+        const taggedAuto = live && sub.metadata?.[AUTO_BILLING_TAG];
+        const leadId = taggedAuto
+          ? liveAutoLeadForStripeEvent(await agentLiveBillingRecords(), billingStripeId(sub.customer), sub.id, sub.metadata)
+          : await resolveLeadId(stripe, sub);
+        if (taggedAuto && !leadId) throw new Error("A live Auto subscription could not be linked to its record.");
 
         if (leadId) {
           let activityNote = "";
@@ -486,7 +528,7 @@ export async function POST(req: Request) {
             billingStatus:
               event.type === "customer.subscription.deleted"
                 ? "canceled"
-                : billingTest && sub.cancel_at_period_end ? "canceling"
+                : (billingTest || live) && sub.cancel_at_period_end ? "canceling"
                 : sub.status || "unknown",
             activityNote,
           });

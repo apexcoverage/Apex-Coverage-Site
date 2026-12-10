@@ -121,10 +121,11 @@ type PreviewAutoBilling = {
   subscriptionId: string;
   status: string;
   cancelAtPeriodEnd: boolean;
+  combined?: boolean;
+  canStart?: boolean;
+  needsReview?: boolean;
 };
 
-const autoBillingPreview = process.env.NEXT_PUBLIC_APEX_BUILD_BILLING_TEST === "1";
-const liveBuildBillingUi = process.env.NEXT_PUBLIC_APEX_BUILD_BILLING_LIVE === "1";
 
 type ActivityItem = {
   key: string;
@@ -721,7 +722,7 @@ export default function CustomerProfilePage() {
   }
 
   useEffect(() => {
-    if (!autoBillingPreview || !billingAutoId) return;
+    if (!billingAutoId) return;
     const controller = new AbortController();
     void loadPreviewAutoBilling(billingAutoId, controller.signal);
     return () => controller.abort();
@@ -1030,22 +1031,8 @@ export default function CustomerProfilePage() {
     }
   }
 
-  async function collectFirstAutoPayment() {
-    const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
-    if (!premium) {
-      alert("Set the monthly premium before collecting payment.");
-      return;
-    }
-    await beginStripeCheckout({
-      mode: "payment",
-      amount: Math.round(Number(premium.replace(/[$,\s]/g, "")) * 100),
-      description: `First payment for ${profile?.billingDisplay.name || "customer"}`,
-      chargeType: "first_payment",
-    });
-  }
-
   async function startMonthlyBilling() {
-    if (autoBillingPreview && (!confirmedAutoBilling || confirmedAutoBilling.subscriptionId)) return;
+    if (!confirmedAutoBilling || confirmedAutoBilling.subscriptionId || confirmedAutoBilling.combined || confirmedAutoBilling.canStart === false) return;
     const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
     if (!monthlyCheckoutAmount) {
       alert("Save a monthly premium of at least $0.50 before starting billing.");
@@ -1130,7 +1117,7 @@ export default function CustomerProfilePage() {
 
   async function cancelSubscription() {
     const auto = profile?.billingAuto;
-    const subscriptionId = autoBillingPreview ? confirmedAutoBilling?.subscriptionId : auto?.stripeSubscriptionId;
+    const subscriptionId = confirmedAutoBilling?.combined ? undefined : confirmedAutoBilling?.subscriptionId;
     if (!auto || !subscriptionId) {
       alert("This customer does not have an active Stripe subscription to cancel.");
       return;
@@ -1156,7 +1143,7 @@ export default function CustomerProfilePage() {
         throw new Error(data.error || "Unable to cancel subscription.");
       }
       await loadProfile();
-      if (autoBillingPreview) await loadPreviewAutoBilling(auto.id);
+      await loadPreviewAutoBilling(auto.id);
       alert("Subscription has been marked to cancel at period end.");
     } catch (err: any) {
       console.error(err);
@@ -1170,7 +1157,7 @@ export default function CustomerProfilePage() {
     const auto = profile?.billingAuto;
     if (!auto) return;
 
-    if (!auto.stripeCustomerId && !auto.stripeSubscriptionId) {
+    if (!auto.stripeCustomerId && !auto.stripeSubscriptionId && !confirmedAutoBilling?.subscriptionId) {
       alert("This customer does not have a Stripe customer or subscription ID saved.");
       return;
     }
@@ -1194,7 +1181,7 @@ export default function CustomerProfilePage() {
 
       await loadProfile();
       await loadPaymentHistory(auto.id);
-      if (autoBillingPreview) await loadPreviewAutoBilling(auto.id);
+      await loadPreviewAutoBilling(auto.id);
       alert(
         `Stripe sync complete. Added ${data.added || 0} missing payment${
           data.added === 1 ? "" : "s"
@@ -1373,7 +1360,7 @@ export default function CustomerProfilePage() {
   const billingAuto = profile.billingAuto;
   const primaryBuild = profile.primaryBuild;
   const display = profile.display;
-  const showBuildBilling = Boolean(primaryBuild && (autoBillingPreview || liveBuildBillingUi));
+  const showBuildBilling = Boolean(primaryBuild);
   const autoVehicleLines = auto ? parseCardVehicles(auto).map((vehicle) =>
     [vehicle.year, vehicle.make, vehicle.model, vehicle.vin].filter(Boolean).join(" ")
   ) : [];
@@ -1828,20 +1815,19 @@ export default function CustomerProfilePage() {
                   ? "Build protection checkout is not available here. No Auto premium is needed for Build protection."
                   : "No Auto policy is available for billing."}
               </div>
+            ) : confirmedAutoBilling?.combined ? (
+              <div className="card-body">This customer pays once for Auto and Build. See the existing combined subscription below.</div>
             ) : (
               <>
                 <div className="card-body billing-layout billing-checkouts">
                   <div className="billing-choice">
                     <h3>Auto first payment &amp; monthly billing</h3>
-                    {!autoBillingPreview ? (
-                      <div className="action-stack">
-                        <button type="button" className="btn-primary" onClick={collectFirstAutoPayment} disabled={billingActionLoading}>Collect First Payment</button>
-                        <button type="button" className="btn-outline" onClick={startMonthlyBilling} disabled={billingActionLoading}>Start Monthly Billing</button>
-                      </div>
-                    ) : !confirmedAutoBilling ? (
+                    {!confirmedAutoBilling ? (
                       autoBillingError ? <p role="alert">{autoBillingError}</p> : <p role="status">Checking Auto subscription in Stripe...</p>
-                    ) : autoBillingPreview && confirmedAutoBilling?.subscriptionId ? (
+                    ) : confirmedAutoBilling.subscriptionId ? (
                       <p>{confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at period close." : "Auto monthly billing is already set up."}</p>
+                    ) : confirmedAutoBilling.canStart === false ? (
+                      <p>{confirmedAutoBilling.needsReview ? "This older Auto record has no verified Stripe customer. Check its existing billing before taking payment." : "Activate the Auto plan before starting billing."}</p>
                     ) : (
                       <>
                         <p id="monthly-checkout-detail">
@@ -1850,7 +1836,7 @@ export default function CustomerProfilePage() {
                             : "Set the monthly premium on the auto policy before starting checkout."}
                         </p>
                         <button type="button" className="btn-primary" onClick={startMonthlyBilling} disabled={billingActionLoading} aria-describedby="monthly-checkout-detail">
-                          {autoBillingPreview && confirmedAutoBilling?.status ? "Start New Auto Monthly Billing" : "Collect First Payment & Start Auto Billing"}
+                          {confirmedAutoBilling.status ? "Start New Auto Monthly Billing" : "Collect First Payment & Start Auto Billing"}
                         </button>
                       </>
                     )}
@@ -1858,7 +1844,7 @@ export default function CustomerProfilePage() {
                   <div className="billing-choice">
                     <h3>Separate payment</h3>
                     <p id="one-time-checkout-detail">Enter a separate amount. This does not start or change monthly billing.</p>
-                    <button type="button" className="btn-outline" onClick={chargeCustomerNow} disabled={billingActionLoading} aria-describedby="one-time-checkout-detail">
+                    <button type="button" className="btn-outline" onClick={chargeCustomerNow} disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId} aria-describedby="one-time-checkout-detail">
                       One-Time Auto Charge
                     </button>
                   </div>
@@ -1866,9 +1852,9 @@ export default function CustomerProfilePage() {
                 <div className="card-body billing-layout">
                   <Details
                     rows={[
-                      ["Billing Status", autoBillingPreview && confirmedAutoBilling?.cancelAtPeriodEnd
+                      ["Billing Status", confirmedAutoBilling?.cancelAtPeriodEnd
                         ? "Ends at period close"
-                        : (autoBillingPreview && confirmedAutoBilling?.status) || billingMeta.label],
+                        : confirmedAutoBilling?.status || billingMeta.label],
                       ["Monthly Premium", formatCurrency(billingAuto.monthlyPremium)],
                       ["Stripe Mode", billingAuto.stripeMode || "-"],
                       ["Last Invoice Status", billingAuto.lastInvoiceStatus || "-"],
@@ -1878,7 +1864,7 @@ export default function CustomerProfilePage() {
                   <div className="payment-method">
                     <h3>Stripe Record</h3>
                     <p className="mono-text">Customer: {billingAuto.stripeCustomerId || "-"}</p>
-                    <p className="mono-text">Subscription: {(autoBillingPreview ? confirmedAutoBilling?.subscriptionId : billingAuto.stripeSubscriptionId) || "-"}</p>
+                    <p className="mono-text">Subscription: {confirmedAutoBilling?.subscriptionId || "-"}</p>
                     <button className="link-button" onClick={updateCard} disabled={billingActionLoading}>
                       Update card on file
                     </button>
@@ -1886,9 +1872,9 @@ export default function CustomerProfilePage() {
                       <button className="btn-outline" onClick={syncStripePayments} disabled={syncPaymentsLoading}>
                         {syncPaymentsLoading ? "Syncing..." : "Sync Stripe Payments"}
                       </button>
-                      {(!autoBillingPreview || confirmedAutoBilling?.subscriptionId) && (
-                        <button className="btn-outline" onClick={cancelSubscription} disabled={billingActionLoading || Boolean(autoBillingPreview && confirmedAutoBilling?.cancelAtPeriodEnd)}>
-                          {autoBillingPreview ? "Cancel Auto at Period End" : "Cancel Subscription"}
+                      {confirmedAutoBilling?.subscriptionId && (
+                        <button className="btn-outline" onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>
+                          Cancel Auto at Period End
                         </button>
                       )}
                     </div>
@@ -1897,7 +1883,7 @@ export default function CustomerProfilePage() {
                 <PaymentHistory rows={paymentHistoryRows} onViewReceipt={viewReceipt} />
               </>
             )}
-            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} hideWhenUnavailable={liveBuildBillingUi && !autoBillingPreview} />}
+            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} />}
           </section>
 
           <section className="card" id="profile-activity">

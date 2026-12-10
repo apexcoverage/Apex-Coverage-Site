@@ -139,7 +139,7 @@ test("payment history records a paid invoice once across retries and sync, but r
 });
 
 test("the live Apps Script stores Build billing separately and refuses test or ambiguous records", () => {
-  const { sheets, context, rows } = fixture({ liveBilling: true });
+  const { sheets, context, rows } = fixture();
   const vin = "1FTFW1ET3EFA00001", email = "customer@billing.invalid";
   const build = mockSheet();
   build.appendRow(["Email", "VIN", "Status"]);

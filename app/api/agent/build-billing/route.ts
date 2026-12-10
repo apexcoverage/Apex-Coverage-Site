@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
-import { agentBuildBillingLive, agentBuildBillingTest, agentListLeads } from "@/lib/agentAppsScript";
-import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
+import { agentBuildBillingLive, agentBuildBillingTest, agentListLeads, agentLiveBillingRecords } from "@/lib/agentAppsScript";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
 import { buildBillingEmail, buildBillingTestEnabled, buildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
-import { BuildBillingError, findBuildSubscriptions, getSharedBillingTestCustomer, readBuildTestBilling, startBuildTestCheckout } from "@/lib/buildStripeBilling";
-import { getEmployeeSessionFromRequest, requireEmployeeApi } from "@/lib/internalAuth";
-import { getBuildPilot, liveBuildBillingEnabled, matchesBuildPilot, pilotCheckoutEnabled } from "@/lib/liveBuildBilling";
+import { BuildBillingError, findBuildSubscriptions, getSharedBillingTestCustomer, readBuildInvoiceHistory, readBuildTestBilling, startBuildTestCheckout } from "@/lib/buildStripeBilling";
+import { requireEmployeeApi } from "@/lib/internalAuth";
+import { checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,7 +29,7 @@ async function buildRecord(id: number, live: boolean, attrs: Record<string, unkn
 }
 
 function failed(reason: unknown) {
-  if (reason instanceof BuildBillingError || reason instanceof AutoBillingLookupError) return json({ ok: false, error: reason.message }, 409);
+  if (reason instanceof BuildBillingError || reason instanceof LiveBillingError) return json({ ok: false, error: reason.message }, 409);
   if (reason instanceof Stripe.errors.StripeIdempotencyError) {
     return json({ ok: false, error: "A checkout was already started. Refresh before trying again." }, 409);
   }
@@ -47,17 +46,25 @@ export async function GET(request: Request) {
 
   try {
     const record = await buildRecord(id, live);
-    const pilot = live ? getBuildPilot() : null;
-    const approved = matchesBuildPilot(pilot, record);
-    if (live && !approved && !(record.key && record.customerId)) return json({ ok: false, error: "This Build plan is not enrolled." }, 404);
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+    let needsReview = false;
+    if (live) {
+      const selected = await livePlanState(stripe, await agentLiveBillingRecords(), "build", id);
+      needsReview = selected.needsReview;
+      if (selected.legacy && selected.current) {
+        return json({ ok: true, ...await readBuildInvoiceHistory(stripe, [selected.current]), live: true,
+          canStart: false, canCancel: false, legacy: selected.combined ? "combined" : "build",
+          premiumCents: selected.current.items.data.length === 1 ? selected.current.items.data[0]?.price.unit_amount : null });
+      }
+    }
     const state = record.key && record.customerId
       ? await readBuildTestBilling(stripe, record.customerId, record.key, live)
       : { status: null, pendingCancel: false, nextBillingAt: null, subscriptionPremiumCents: null, canStart: true, canCancel: false, invoices: [] };
     return json({
       ok: true, ...state, live,
-      canStart: state.canStart && isCoverageCustomer("build", record) && (!live || (approved && pilotCheckoutEnabled())),
-      premiumCents: state.subscriptionPremiumCents ?? (live && approved ? pilot?.cents : (Number(record.premiumCents) || null)) ?? null,
+      canStart: state.canStart && !needsReview && isCoverageCustomer("build", record),
+      needsReview,
+      premiumCents: state.subscriptionPremiumCents ?? (Number(record.premiumCents) || null),
     });
   } catch (reason) {
     return failed(reason);
@@ -82,12 +89,6 @@ export async function POST(request: Request) {
   }
 
   try {
-    if (live) {
-      const session = await getEmployeeSessionFromRequest(request);
-      if (session?.user.role !== "ADMIN" && session?.user.role !== "MANAGER") {
-        return json({ ok: false, error: "A manager or admin must manage live Build pilot billing." }, 403);
-      }
-    }
     const record = await buildRecord(id, live);
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
     const email = buildBillingEmail(body.email);
@@ -95,6 +96,8 @@ export async function POST(request: Request) {
     if (!email || !vin || record.email !== email || record.vin !== vin) {
       return json({ ok: false, error: "Reload the profile and verify the Build record email and VIN." }, 409);
     }
+    const liveState = live ? await livePlanState(stripe, await agentLiveBillingRecords(), "build", id) : undefined;
+    if (liveState?.legacy) throw new BuildBillingError("This Build plan is already on the customer's existing subscription. No changes were made.");
     if (body.action === "cancel") {
       if (!record.key || !record.customerId) throw new BuildBillingError("No Build subscription is on file.");
       if (live) {
@@ -112,27 +115,18 @@ export async function POST(request: Request) {
     const cents = buildPremiumCents(body.premium);
     if (!cents) return json({ ok: false, error: "Enter a valid Build monthly premium of at least $0.50." }, 400);
     if (!isCoverageCustomer("build", record)) return json({ ok: false, error: "Activate the Build plan before starting checkout." }, 409);
-    const pilot = live ? getBuildPilot() : null;
-    if (live && (!pilot || !pilotCheckoutEnabled() || !matchesBuildPilot(pilot, record) || cents !== pilot.cents)) {
-      return json({ ok: false, error: "This Build plan and amount have not been enabled for the live pilot." }, 403);
-    }
-    const { rows: autos } = await agentListLeads();
-    const linkedIds = (autos || []).filter((auto: { email?: string }) => buildBillingEmail(auto.email) === email)
-      .map((auto: { stripeCustomerId?: string }) => String(auto.stripeCustomerId || "").trim());
     let customerId: string;
-    if (live && pilot) {
-      const matching = (autos || []).filter((auto: { email?: string; stripeCustomerId?: string; status?: string }) =>
-        isCoverageCustomer("auto", auto) && buildBillingEmail(auto.email) === email && auto.stripeCustomerId === pilot.stripeCustomerId);
-      if (matching.length !== 1 || linkedIds.some((linked: string) => linked && linked !== pilot.stripeCustomerId)) {
-        throw new BuildBillingError("The pilot requires one verified, existing Auto billing record for this Stripe customer.");
-      }
-      const auto = matching[0];
-      const { current } = await findAutoTestBilling(stripe, { ...auto, id: Number(auto.id) }, true);
-      if (current?.status !== "active" || current.cancel_at_period_end || auto.stripeSubscriptionId !== current.id) {
-        throw new BuildBillingError("Verify that the linked live Auto subscription is active and its ID is saved on the Auto record before starting the pilot.");
-      }
-      customerId = pilot.stripeCustomerId;
+    if (liveState) {
+      if (liveState.needsReview) throw new BuildBillingError("An older Build record has no verified Stripe customer. Review existing billing before taking another payment.");
+      if (liveState.current) throw new BuildBillingError("Build monthly billing is already set up. No new checkout was started.");
+      const customer = liveState.customer || await getLiveStripeCustomer(stripe, liveState.email, liveState.group, true);
+      if (!customer) throw new BuildBillingError("The Stripe customer could not be verified.");
+      await checkLegacyCheckout(stripe, customer.id);
+      customerId = customer.id;
     } else {
+      const { rows: autos } = await agentListLeads();
+      const linkedIds = (autos || []).filter((auto: { email?: string }) => buildBillingEmail(auto.email) === email)
+        .map((auto: { stripeCustomerId?: string }) => String(auto.stripeCustomerId || "").trim());
       customerId = (await getSharedBillingTestCustomer(stripe, email, [record.customerId, ...linkedIds])).id;
     }
     const reserved = await buildRecord(id, live, { mode: "reserve", email, vin });

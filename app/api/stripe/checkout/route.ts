@@ -3,11 +3,12 @@ import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
 import { billingPreviewMisconfigured, billingStripeId, buildBillingEmail, buildBillingTestEnabled, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
 import { AutoBillingLookupError, findAutoTestBilling, findLatestAutoTestCheckout } from "@/lib/autoStripeBillingTest";
-import { getBuildPilot } from "@/lib/liveBuildBilling";
+import { AUTO_BILLING_TAG, checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
+import { isCoverageCustomer } from "@/lib/agentLifecycle";
 import { BuildBillingError, getSharedBillingTestCustomer } from "@/lib/buildStripeBilling";
 import {
   agentListLeads,
-  agentReadAutoBillingLead,
+  agentLiveBillingRecords,
   agentUpdateLead,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
@@ -123,6 +124,7 @@ export async function POST(req: Request) {
   if (billingPreviewMisconfigured()) {
     return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
   }
+  if (liveStripeOutsideProduction()) return NextResponse.json({ ok: false, error: "Live checkout is available only on the production site." }, { status: 403 });
   try {
     await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
@@ -163,23 +165,13 @@ export async function POST(req: Request) {
 
     const normalizedCurrency = normalizeOptionalString(currency) || "usd";
     const normalizedChargeType = normalizeChargeType(checkoutMode, chargeType);
-    const pilot = getBuildPilot();
-    if (pilot && normalizedChargeType !== "manual_one_time" &&
-      (stripeCustomerId === pilot.stripeCustomerId || buildBillingEmail(email) === pilot.email)) {
-      const saved = await agentReadAutoBillingLead(leadId);
-      if (!saved || saved.stripeCustomerId !== pilot.stripeCustomerId || buildBillingEmail(saved.email) !== pilot.email) {
-        throw new AutoBillingLookupError("The Auto billing record could not be verified.");
-      }
-      if ((await findAutoTestBilling(stripe, saved, true)).current) {
-        throw new AutoBillingLookupError("Auto billing is already set up. No new checkout was started.");
-      }
-    }
 
     const origin =
       req.headers.get("origin") ||
       (req.headers.get("host") ? `https://${req.headers.get("host")}` : "");
 
     const billingTest = buildBillingTestEnabled();
+    const live = liveBuildBillingEnabled();
     const successUrl =
       (!billingTest && STRIPE_SUCCESS_URL) ||
       (origin ? `${origin}/agent/customers/${leadId}?paid=1` : "");
@@ -190,6 +182,39 @@ export async function POST(req: Request) {
 
     let sharedTestCustomer: Stripe.Customer | undefined;
     let previousAutoCheckout: Stripe.Checkout.Session | undefined;
+    if (live) {
+      const state = await livePlanState(stripe, await agentLiveBillingRecords(), "auto", leadId);
+      if (!isCoverageCustomer("auto", state.record) || normalizeOptionalString(email)?.toLowerCase() !== state.email) {
+        throw new LiveBillingError("Select an active Auto record and verify its email before billing.");
+      }
+      if (state.combined) throw new LiveBillingError("Existing combined billing is unchanged. No new Auto checkout was started.");
+      if (state.needsReview) throw new LiveBillingError("An older Auto record has no verified Stripe customer. Review existing billing before taking another payment.");
+      if (checkoutMode === "payment" && normalizedChargeType !== "manual_one_time") {
+        throw new LiveBillingError("Use Auto monthly checkout for the first payment, or choose a separate one-time charge.");
+      }
+      const cents = checkoutMode === "subscription" ? parseAmountToCents(monthlyPremium) : (typeof amount === "number" ? amount : parseAmountToCents(amount));
+      if (!cents || !Number.isFinite(cents) || cents < 50) throw new LiveBillingError("Enter a valid Auto amount before opening checkout.");
+      if (checkoutMode === "subscription" && cents !== parseAmountToCents(state.record.monthlyPremium)) {
+        throw new LiveBillingError("The saved Auto premium changed. Refresh and confirm the amount before opening checkout.");
+      }
+      if (checkoutMode === "subscription" && state.current) throw new LiveBillingError("Auto monthly billing is already set up. No new checkout was started.");
+      sharedTestCustomer = state.customer || await getLiveStripeCustomer(stripe, state.email, state.group, true);
+      if (!sharedTestCustomer) throw new LiveBillingError("The Stripe customer could not be verified.");
+      if (checkoutMode === "subscription") {
+        await checkLegacyCheckout(stripe, sharedTestCustomer.id);
+        previousAutoCheckout = await findLatestAutoTestCheckout(stripe, sharedTestCustomer.id, leadId, true);
+        if (previousAutoCheckout?.status === "open") {
+          if (previousAutoCheckout.url && previousAutoCheckout.amount_total === cents && previousAutoCheckout.currency === normalizedCurrency) {
+            return NextResponse.json({ ok: true, url: previousAutoCheckout.url, stripeCustomerId: sharedTestCustomer.id });
+          }
+          throw new LiveBillingError("An Auto checkout is already open. Complete it or let it expire before changing the amount.");
+        }
+        if (previousAutoCheckout?.status === "complete" &&
+            !state.own.some((plan) => plan.id === billingStripeId(previousAutoCheckout?.subscription) && buildSubscriptionCanRestart(plan.status))) {
+          throw new LiveBillingError("A previous Auto checkout completed. Refresh the subscription status before continuing.");
+        }
+      }
+    }
     if (billingTest) {
       const { rows } = await agentListLeads();
       const savedAuto = rows.find((row: { id: number }) => Number(row.id) === leadId);
@@ -280,15 +305,17 @@ export async function POST(req: Request) {
           leadId: String(leadId),
           monthlyPremium: String(monthlyPremium || ""),
           chargeType: normalizedChargeType,
+          ...(live ? { [AUTO_BILLING_TAG]: "1" } : {}),
         },
         subscription_data: {
           metadata: {
             leadId: String(leadId),
             monthlyPremium: String(monthlyPremium || ""),
             chargeType: normalizedChargeType,
+            ...(live ? { [AUTO_BILLING_TAG]: "1" } : {}),
           },
         },
-      }, billingTest ? { idempotencyKey: `apex-auto-preview:${leadId}:${customer.id}:${previousAutoCheckout?.id || "first"}` } : undefined);
+      }, billingTest || live ? { idempotencyKey: `apex-auto-${live ? "live" : "preview"}:${leadId}:${customer.id}:${previousAutoCheckout?.id || "first"}` } : undefined);
 
       await agentUpdateLead(leadId, {
         activityNote: `Started monthly billing checkout (${formatAmountForLog(
@@ -367,8 +394,8 @@ export async function POST(req: Request) {
       stripeCustomerId: customer.id,
     });
   } catch (err: any) {
-    if (err instanceof AutoBillingLookupError || err instanceof Stripe.errors.StripeIdempotencyError) {
-      return NextResponse.json({ ok: false, error: err instanceof AutoBillingLookupError ? err.message : "An Auto checkout is already being opened. Refresh before trying again." }, { status: 409 });
+    if (err instanceof AutoBillingLookupError || err instanceof LiveBillingError || err instanceof Stripe.errors.StripeIdempotencyError) {
+      return NextResponse.json({ ok: false, error: err instanceof Stripe.errors.StripeIdempotencyError ? "An Auto checkout is already being opened. Refresh before trying again." : err.message }, { status: 409 });
     }
     console.error("[/api/stripe/checkout] Error:", err);
     return NextResponse.json(

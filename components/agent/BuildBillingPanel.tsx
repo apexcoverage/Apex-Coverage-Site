@@ -6,6 +6,8 @@ import { buildPremiumCents } from "@/lib/buildBillingTest";
 type BuildPaymentInvoice = { id: string; amountPaid: number; currency: string; status: string | null; created: number };
 type BuildBillingState = {
   live: boolean;
+  legacy?: "combined" | "build";
+  needsReview?: boolean;
   premiumCents: number | null; status: string | null; pendingCancel: boolean;
   nextBillingAt: number | null; canStart: boolean; canCancel: boolean;
   invoices: BuildPaymentInvoice[];
@@ -17,14 +19,13 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
 const actionClass = "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50";
 const checkoutClass = "rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50";
 
-export function BuildBillingPanel({ id, name, email, vin, hideWhenUnavailable = false }: {
-  id: number; name?: string; email?: string; vin?: string; hideWhenUnavailable?: boolean;
+export function BuildBillingPanel({ id, name, email, vin }: {
+  id: number; name?: string; email?: string; vin?: string;
 }) {
   const [state, setState] = useState<BuildBillingState>();
   const [premium, setPremium] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [available, setAvailable] = useState(!hideWhenUnavailable);
   const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | null>(null);
   const cents = buildPremiumCents(premium);
 
@@ -33,26 +34,21 @@ export function BuildBillingPanel({ id, name, email, vin, hideWhenUnavailable = 
     setError("");
     try {
       const res = await fetch("/api/agent/build-billing?buildId=" + id, { signal, cache: "no-store" });
-      if (hideWhenUnavailable && res.status === 404) {
-        if (!signal?.aborted) setAvailable(false);
-        return;
-      }
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be loaded.");
       if (!signal?.aborted) {
-        setAvailable(true);
         setState(data);
         setPremium(data.premiumCents == null ? "" : (data.premiumCents / 100).toFixed(2));
       }
     } catch (cause) {
       if (!signal?.aborted) {
-        setAvailable(true);
+        setState(undefined);
         setError(cause instanceof Error ? cause.message : "Build billing could not be loaded.");
       }
     } finally {
       if (!signal?.aborted) setBusy(null);
     }
-  }, [id, hideWhenUnavailable]);
+  }, [id]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,13 +95,11 @@ export function BuildBillingPanel({ id, name, email, vin, hideWhenUnavailable = 
     void run("checkout");
   }
 
-  if (!available) return null;
-
   return <section aria-labelledby="build-billing-title" className="space-y-3 border-t border-slate-200 px-5 py-4 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 id="build-billing-title" className="font-semibold">Build Protection Billing</h3>
-        {state && <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900">{state.live ? "Live billing pilot" : "Stripe test mode"}</span>}
+        <h3 id="build-billing-title" className="font-semibold">{state?.legacy === "combined" ? "Combined Auto & Build Billing" : "Build Protection Billing"}</h3>
+        {state && !state.live && <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900">Stripe test mode</span>}
       </div>
       <button type="button" className={actionClass} onClick={() => void load()} disabled={busy !== null}>Refresh Build billing</button>
     </div>
@@ -113,6 +107,9 @@ export function BuildBillingPanel({ id, name, email, vin, hideWhenUnavailable = 
     {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-red-900">{error}</p>}
     {notice && <p role="status" className="text-emerald-800">{notice}</p>}
     {state && <>
+      {state.legacy && <p className="text-slate-600">{state.legacy === "combined"
+        ? "One existing subscription covers both plans. The payment and renewal schedule have not changed."
+        : "This Build plan is already on the customer's existing subscription. No new payment is needed here."}</p>}
       <dl className="flex flex-wrap gap-x-8 gap-y-2">
         <div><dt className="text-xs text-slate-600">Status</dt><dd className="capitalize">{state.pendingCancel ? "Ends at period close" : (state.status || "Not started").replaceAll("_", " ")}</dd></div>
         <div><dt className="text-xs text-slate-600">Monthly premium</dt><dd>{state.premiumCents == null ? "Not set" : money(state.premiumCents)}</dd></div>
@@ -122,7 +119,7 @@ export function BuildBillingPanel({ id, name, email, vin, hideWhenUnavailable = 
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col gap-1 text-xs font-semibold">
             Build monthly premium (USD)
-            <input inputMode="decimal" value={premium} onChange={(event) => setPremium(event.target.value)} className="w-40 rounded border border-slate-300 bg-white px-3 py-2 text-sm" readOnly={state.live} disabled={busy !== null}/>
+            <input inputMode="decimal" value={premium} onChange={(event) => setPremium(event.target.value)} className="w-40 rounded border border-slate-300 bg-white px-3 py-2 text-sm" disabled={busy !== null}/>
           </label>
           <button type="submit" className={checkoutClass} disabled={busy !== null || !cents || !email || !vin}>
             {busy === "checkout" ? "Opening..." : "Collect First Payment & Start Build Billing"}
@@ -131,11 +128,11 @@ export function BuildBillingPanel({ id, name, email, vin, hideWhenUnavailable = 
         {(!email || !vin) ? <p className="text-slate-600">Save the customer email and Build VIN before billing.</p>
           : cents && <p className="text-slate-600">{money(cents)} at checkout, then {money(cents)} each month.</p>}
       </form>}
-      {!state.canStart && !state.status && <p className="text-slate-600">{state.live ? "Live checkout is not enabled for this plan." : "Activate the Build plan before starting its billing."}</p>}
+      {!state.canStart && !state.status && <p className="text-slate-600">{state.needsReview ? "This older Build record has no verified Stripe customer. Check its existing billing before taking payment." : "Activate the Build plan before starting its billing."}</p>}
       {state.canCancel && <button type="button" className={actionClass} onClick={() => void run("cancel")} disabled={busy !== null}>Cancel Build at Period End</button>}
       {state.invoices.length > 0 && <div className="overflow-x-auto">
         <table className="w-full min-w-72 text-left">
-          <caption className="py-2 text-left font-semibold">Recent Build invoices</caption>
+          <caption className="py-2 text-left font-semibold">{state.legacy === "combined" ? "Recent combined invoices" : "Recent Build invoices"}</caption>
           <thead className="border-b border-slate-200 text-xs text-slate-600"><tr>
             <th scope="col" className="py-1">Date</th><th scope="col">Paid</th><th scope="col">Status</th>
           </tr></thead>

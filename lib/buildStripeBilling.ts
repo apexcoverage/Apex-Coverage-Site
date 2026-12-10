@@ -90,6 +90,10 @@ export async function startBuildTestCheckout(
 
 export async function readBuildTestBilling(stripe: Stripe, customer: string, key: string, live = false) {
   const plans = await findBuildSubscriptions(stripe, customer, key, live);
+  return readBuildInvoiceHistory(stripe, plans);
+}
+
+export async function readBuildInvoiceHistory(stripe: Stripe, plans: Stripe.Subscription[]) {
   const subscription = plans.find((plan) => !buildSubscriptionCanRestart(plan.status)) || plans[0];
   const invoiceGroups = await Promise.all(plans.slice(0, 3).map((plan) =>
     stripe.invoices.list({ subscription: plan.id, limit: 8 }),

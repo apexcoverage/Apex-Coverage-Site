@@ -34,9 +34,9 @@ export async function findAutoTestBilling(stripe: Stripe, lead: AutoTestLead, li
   return { customerId, subscriptions, current: open[0] };
 }
 
-export async function findLatestAutoTestCheckout(stripe: Stripe, customerId: string, leadId: number) {
+export async function findLatestAutoTestCheckout(stripe: Stripe, customerId: string, leadId: number, live = false) {
   for await (const session of stripe.checkout.sessions.list({ customer: customerId, limit: 100 })) {
-    if (!session.livemode && session.mode === "subscription" && !isBuildBillingTag(session.metadata) &&
+    if (Boolean(session.livemode) === live && session.mode === "subscription" && !isBuildBillingTag(session.metadata) &&
       session.metadata?.leadId === String(leadId)) return session;
   }
   return undefined;

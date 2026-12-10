@@ -1,6 +1,7 @@
 // lib/agentAppsScript.ts
 import "server-only";
 import { buildBillingTestEnabled } from "./buildBillingTest";
+import type { BillingRecords } from "./liveBuildBilling";
 
 const AGENT_URL =
   process.env.APPSCRIPT_AGENT_WEBHOOK_URL ||
@@ -87,6 +88,12 @@ export async function agentReadAutoBillingLead(id: number) {
 
 export async function agentListBuildReviews() {
   return getAgentAction("listBuildReviews");
+}
+
+export async function agentLiveBillingRecords(): Promise<BillingRecords> {
+  const [auto, build] = await Promise.all([agentListLeads(), agentListBuildReviews()]);
+  if (!Array.isArray(auto.rows) || !Array.isArray(build.rows)) throw new Error("The coverage records could not be loaded.");
+  return { autos: auto.rows, builds: build.rows };
 }
 
 export async function agentBuildBillingTest(payload: Record<string, unknown>) {

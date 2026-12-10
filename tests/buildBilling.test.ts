@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type Stripe from "stripe";
 import { billingInvoiceSubscriptionId, billingPreviewMisconfigured, BUILD_BILLING_TAG, buildBillingTestEnabled, buildPremiumCents, isBuildBillingEvent, isBuildBillingInvoice } from "../lib/buildBillingTest";
 import { findAutoTestBilling, findLatestAutoTestCheckout, ownsAutoTestSubscription } from "../lib/autoStripeBillingTest";
-import { getBuildPilot, liveBuildBillingEnabled, matchesBuildPilot, pilotCheckoutEnabled } from "../lib/liveBuildBilling";
+import { AUTO_BILLING_TAG, classifyLiveSubscriptions, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "../lib/liveBuildBilling";
 import { getSharedBillingTestCustomer, readBuildTestBilling, startBuildTestCheckout } from "../lib/buildStripeBilling";
 
 const email = "agent-test@example.test";
@@ -196,30 +196,75 @@ test("a pending Build checkout never becomes the Auto checkout", async () => {
   assert.equal((await findLatestAutoTestCheckout(f.stripe, "cus_test", 8))?.id, "cs_auto");
 });
 
-test("the live pilot is off by default, isolated from Preview and test keys, and limited to the approved record", () => {
-  const env = {
-    VERCEL_ENV: "production", STRIPE_SECRET_KEY: "sk_live_mock",
-    APEX_BUILD_BILLING_LIVE: "1", APEX_BUILD_BILLING_PILOT_CHECKOUT: "1",
-    APEX_BUILD_BILLING_PILOT: JSON.stringify({
-      email: "customer@billing.invalid", vin: "1FTFW1ET3EFA00001",
-      stripeCustomerId: "cus_Approved", monthlyPremium: "43.00",
-    }),
-  };
+test("live billing uses the existing production key without feature switches", () => {
+  const env = { VERCEL_ENV: "production", STRIPE_SECRET_KEY: "sk_live_mock" };
+  assert.equal(liveBuildBillingEnabled(env), true);
   assert.equal(liveBuildBillingEnabled({}), false);
   assert.equal(liveBuildBillingEnabled({ ...env, VERCEL_ENV: "preview" }), false);
   assert.equal(liveBuildBillingEnabled({ ...env, STRIPE_SECRET_KEY: "sk_test_mock" }), false);
-  assert.equal(liveBuildBillingEnabled({ ...env, NEXT_PUBLIC_APEX_BUILD_BILLING_TEST: "1" }), false);
-  const pilot = getBuildPilot(env);
-  assert.ok(pilot);
-  assert.equal(pilot.cents, 4300);
-  assert.equal(matchesBuildPilot(pilot, { email: pilot.email, vin: pilot.vin, customerId: pilot.stripeCustomerId }), true);
-  assert.equal(matchesBuildPilot(pilot, { email: pilot.email, vin: "1FTFW1ET3EFA00002" }), false);
-  assert.equal(matchesBuildPilot(pilot, { email: pilot.email, vin: pilot.vin, customerId: "cus_Other" }), false);
-  assert.equal(getBuildPilot({ ...env, APEX_BUILD_BILLING_PILOT: "{invalid" }), null);
-  assert.equal(getBuildPilot({ ...env, APEX_BUILD_BILLING_PILOT: env.APEX_BUILD_BILLING_PILOT.replace("customer@billing.invalid", "fake@example.test") }), null);
-  assert.equal(pilotCheckoutEnabled(env), true);
-  assert.equal(pilotCheckoutEnabled({ ...env, APEX_BUILD_BILLING_PILOT_CHECKOUT: "0" }), false);
-  assert.equal(liveBuildBillingEnabled({ ...env, APEX_BUILD_BILLING_PILOT_CHECKOUT: "0" }), true);
+  assert.equal(liveStripeOutsideProduction({ ...env, VERCEL_ENV: "preview" }), true);
+});
+
+test("the five existing subscribers keep their original billing: three Auto, one Build and one combined", () => {
+  for (const kind of ["auto", "auto", "auto", "build", "combined"] as const) {
+    const auto = { id: 8, status: kind === "build" ? "New" : "Won", stripeSubscriptionId: "sub_legacy", email };
+    const build = { id: 10, status: "Active", email };
+    const plan = subscription("sub_legacy", "active", { leadId: "8" }, 8900);
+    const records = { autos: [auto], builds: kind === "auto" ? [] : [build] };
+    if (kind !== "auto") {
+      const state = classifyLiveSubscriptions([plan], records, build, "build");
+      assert.equal(state.current?.id, plan.id);
+      assert.equal(state.legacy, true);
+      assert.equal(state.combined, kind === "combined");
+    }
+    const state = classifyLiveSubscriptions([plan], records, auto, "auto");
+    assert.equal(state.current?.id, kind === "build" ? undefined : plan.id);
+    assert.equal(state.combined, kind === "combined");
+    assert.equal(plan.items.data[0].price.unit_amount, 8900);
+    assert.equal(plan.status, "active");
+  }
+});
+
+test("an existing subscription stays on its original product when the other product is newly activated", () => {
+  const plan = subscription("sub_legacy", "active", { leadId: "8" });
+  const auto = { id: 8, status: "Won", email };
+  const build = { id: 10, status: "Active", email };
+  const autoFirst = { autos: [auto], builds: [{ ...build, billingTrack: "separate" }] };
+  assert.equal(classifyLiveSubscriptions([plan], autoFirst, auto, "auto").current?.id, plan.id);
+  assert.equal(classifyLiveSubscriptions([plan], autoFirst, autoFirst.builds[0], "build").current, undefined);
+  const buildFirst = { autos: [{ ...auto, billingTrack: "separate" }], builds: [build] };
+  assert.equal(classifyLiveSubscriptions([plan], buildFirst, build, "build").current?.id, plan.id);
+  assert.equal(classifyLiveSubscriptions([plan], buildFirst, buildFirst.autos[0], "auto").current, undefined);
+});
+
+test("legacy Build-only billing is found by matching Stripe email without an Auto record", async () => {
+  const f = fixture(true);
+  f.customers.push({ id: "cus_test", email, livemode: true, metadata: {} });
+  f.plans.push({ ...subscription("sub_old", "active", {}), livemode: true });
+  const records = { autos: [], builds: [{ id: 10, status: "Active", email }] };
+  const state = await livePlanState(f.stripe, records, "build", 10);
+  assert.equal(state.current?.id, "sub_old");
+  assert.equal(state.legacy, true);
+  assert.equal(state.combined, false);
+  assert.equal(f.requests.length, 0);
+  f.customers.push({ id: "cus_other", email, livemode: true, metadata: {} });
+  await assert.rejects(livePlanState(f.stripe, records, "build", 10), /More than one/);
+});
+
+test("new Auto and Build renewal records stay separate on the same customer", () => {
+  const auto = { id: 8, status: "Won", billingTrack: "separate", email, stripeCustomerId: "cus_test" };
+  const build = { id: 10, status: "Active", billingTrack: "separate", email, buildBillingKey: buildKey };
+  const records = { autos: [auto], builds: [build] };
+  const a = subscription("sub_auto", "active", { leadId: "8", [AUTO_BILLING_TAG]: "1" }, 8900, 1894060800);
+  const b = subscription("sub_build", "active", buildMetadata, 3700);
+  assert.equal(classifyLiveSubscriptions([a, b], records, auto, "auto").current?.id, a.id);
+  assert.equal(classifyLiveSubscriptions([a, b], records, build, "build").current?.id, b.id);
+  assert.equal(liveAutoLeadForStripeEvent(records, "cus_test", a.id, a.metadata), 8);
+  assert.equal(liveAutoLeadForStripeEvent(records, "cus_test", b.id, b.metadata), null);
+  assert.equal(liveAutoLeadForStripeEvent(records, "cus_other", a.id, a.metadata), null);
+  a.status = "canceled";
+  assert.equal(classifyLiveSubscriptions([a, b], records, build, "build").current?.id, b.id);
+  assert.equal(classifyLiveSubscriptions([a, b], records, auto, "auto").current, undefined);
 });
 
 test("a live Build checkout creates a separate Stripe subscription without replacing an existing Auto plan", async () => {

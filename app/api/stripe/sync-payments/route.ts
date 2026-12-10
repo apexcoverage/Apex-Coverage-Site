@@ -3,9 +3,10 @@ import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
 import { billingPreviewMisconfigured, buildBillingTestEnabled, isBuildBillingInvoice, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
-import { liveBuildBillingEnabled } from "@/lib/liveBuildBilling";
+import { LiveBillingError, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
 import {
   agentReadAutoBillingLead,
+  agentLiveBillingRecords,
   agentUpdateLead,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
@@ -196,6 +197,7 @@ export async function POST(req: Request) {
   if (billingPreviewMisconfigured()) {
     return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
   }
+  if (liveStripeOutsideProduction()) return NextResponse.json({ ok: false, error: "Live billing is available only on the production site." }, { status: 403 });
   try {
     await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
@@ -218,9 +220,19 @@ export async function POST(req: Request) {
 
     let subscriptionStatus = "";
     const billingTest = buildBillingTestEnabled();
-    const isolateBuild = liveBuildBillingEnabled() || isTestStripeKey(STRIPE_SECRET_KEY);
+    const live = liveBuildBillingEnabled();
+    const isolateBuild = live || isTestStripeKey(STRIPE_SECRET_KEY);
     let ownedAutoIds: Set<string> | undefined;
-    if (billingTest) {
+    if (live) {
+      const state = await livePlanState(stripe, await agentLiveBillingRecords(), "auto", leadId);
+      if (state.combined) throw new LiveBillingError("The existing combined payments are shown in Build billing.");
+      const subscription = state.current || state.own[0];
+      stripeCustomerId = state.customer?.id || "";
+      stripeSubscriptionId = subscription?.id || "";
+      subscriptionStatus = subscription?.cancel_at_period_end ? "canceling" : subscription?.status || "";
+      ownedAutoIds = new Set([...state.own.map((plan) => plan.id), ...(stripeSubscriptionId ? [stripeSubscriptionId] : [])]);
+      if (!stripeSubscriptionId) throw new LiveBillingError("No Auto subscription could be verified for sync.");
+    } else if (billingTest) {
       const lead = await agentReadAutoBillingLead(leadId);
       if (!lead) throw new AutoBillingLookupError("Auto record not found.");
       const state = await findAutoTestBilling(stripe, lead);
@@ -241,7 +253,7 @@ export async function POST(req: Request) {
       );
     }
 
-    if (!billingTest && stripeSubscriptionId) {
+    if (!billingTest && !live && stripeSubscriptionId) {
       if (isolateBuild) {
         const linked = await stripe.subscriptions.retrieve(stripeSubscriptionId);
         if (isBuildBillingTag(linked.metadata)) {
@@ -259,7 +271,7 @@ export async function POST(req: Request) {
       }
     }
 
-    if (!billingTest && stripeCustomerId) {
+    if (!billingTest && !live && stripeCustomerId) {
       await updateCustomerMetadata(stripe, stripeCustomerId, leadId);
     }
 
@@ -358,7 +370,7 @@ export async function POST(req: Request) {
       subscriptionStatus,
     });
   } catch (err: any) {
-    if (err instanceof AutoBillingLookupError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
+    if (err instanceof AutoBillingLookupError || err instanceof LiveBillingError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
     console.error("[/api/stripe/sync-payments] Error:", err);
     return NextResponse.json(
       { ok: false, error: err?.message || "Unexpected error" },

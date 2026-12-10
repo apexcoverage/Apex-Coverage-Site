@@ -124,6 +124,7 @@ export async function POST(request: Request) {
       };
       if (action === "activate") {
         patch.status = "Won";
+        patch.billingTrack = "separate";
         patch.policyNumber = String(auto.policyNumber || "") || autoPolicyNumber(Number(auto.id));
         patch.policyState = details.state;
       }
@@ -135,7 +136,10 @@ export async function POST(request: Request) {
         tierInterest: details.tierInterest, partsValue: details.partsValue, deductible: details.deductible,
         activityNote: action === "activate" ? "Build protection activated after agent confirmation" : "Build customer setup saved",
       };
-      if (action === "activate") patch.status = "Active";
+      if (action === "activate") {
+        patch.status = "Active";
+        patch.billingTrack = "separate";
+      }
       await agentUpdateBuildReview(Number(build.id), patch);
     }
     return NextResponse.json({ ok: true, activated: action === "activate", path: action === "activate" ? "/agent/customers/" + selection.kind + "-" + selection.id : undefined });

@@ -3,9 +3,10 @@ import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
 import { billingPreviewMisconfigured, buildBillingTestEnabled, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
-import { liveBuildBillingEnabled } from "@/lib/liveBuildBilling";
+import { LiveBillingError, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
 import {
   agentReadAutoBillingLead,
+  agentLiveBillingRecords,
   agentUpdateLead,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
@@ -30,6 +31,7 @@ export async function POST(req: Request) {
   if (billingPreviewMisconfigured()) {
     return NextResponse.json({ ok: false, error: "Billing Preview requires a Stripe test key and cannot run in Production." }, { status: 503 });
   }
+  if (liveStripeOutsideProduction()) return NextResponse.json({ ok: false, error: "Live billing is available only on the production site." }, { status: 403 });
   try {
     await requireBillingPreviewSheet();
     const stripe = mustGetStripe();
@@ -55,7 +57,14 @@ export async function POST(req: Request) {
     }
 
     const billingTest = buildBillingTestEnabled();
-    if (billingTest) {
+    const live = liveBuildBillingEnabled();
+    if (live) {
+      const state = await livePlanState(stripe, await agentLiveBillingRecords(), "auto", leadId);
+      if (state.combined || !state.current || (stripeSubscriptionId && stripeSubscriptionId !== state.current.id)) {
+        throw new LiveBillingError("No separate current Auto subscription matches this record. No cancellation was made.");
+      }
+      stripeSubscriptionId = state.current.id;
+    } else if (billingTest) {
       const lead = await agentReadAutoBillingLead(leadId);
       const current = lead ? (await findAutoTestBilling(stripe, lead)).current : undefined;
       if (!current || (stripeSubscriptionId && stripeSubscriptionId !== current.id)) {
@@ -93,7 +102,7 @@ export async function POST(req: Request) {
       stripeMode,
       stripeSubscriptionId: subscription.id,
       billingStatus: subscription.cancel_at_period_end
-        ? (billingTest ? "canceling" : "canceled")
+        ? (billingTest || live ? "canceling" : "canceled")
         : subscription.status || "unknown",
       activityNote: "Subscription set to cancel at period end",
     });
@@ -102,14 +111,14 @@ export async function POST(req: Request) {
       ok: true,
       subscriptionId: subscription.id,
       cancelAtPeriodEnd: subscription.cancel_at_period_end,
-      currentPeriodEnd: billingTest
+      currentPeriodEnd: billingTest || live
         ? (subscription.items.data[0]?.current_period_end ? new Date(subscription.items.data[0].current_period_end * 1000).toISOString() : null)
         : typeof subscription.current_period_end === "number"
           ? new Date(subscription.current_period_end * 1000).toISOString()
           : null,
     });
   } catch (err: any) {
-    if (err instanceof AutoBillingLookupError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
+    if (err instanceof AutoBillingLookupError || err instanceof LiveBillingError) return NextResponse.json({ ok: false, error: err.message }, { status: 409 });
     console.error("[/api/stripe/cancel-subscription] Error:", err);
     return NextResponse.json(
       { ok: false, error: err?.message || "Unexpected error" },
