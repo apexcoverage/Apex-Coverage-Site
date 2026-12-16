@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { billingInvoiceSubscriptionId, billingStripeId, buildBillingTestEnabled, isBuildBillingEvent, isTestStripeKey } from "@/lib/buildBillingTest";
+import { autoDraftPaidAt } from "@/lib/autoDraftPayment";
 import { ownsAutoTestSubscription } from "@/lib/autoStripeBillingTest";
 import { AUTO_BILLING_TAG, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, liveLegacyBelongsInBuild, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
 import {
   agentUpdateLead,
+  agentRecordAutoDraftPayment,
   agentLiveBillingRecords,
   getStripeModeFromSecretKey,
   requireBillingPreviewSheet,
@@ -246,6 +248,33 @@ export async function POST(req: Request) {
     if ((live || (!event.livemode && isTestStripeKey(STRIPE_SECRET_KEY))) && await isBuildBillingEvent(stripe, event)) {
       return NextResponse.json({ received: true });
     }
+    // This is separate from invoice.paid, which also includes manually marked invoices.
+    if (event.type === "invoice.payment_succeeded") {
+      if (process.env.APEX_AUTO_DRAFT_PAYMENT_DATES !== "1") return NextResponse.json({ received: true });
+      const invoice = event.data.object;
+      const subscriptionId = billingInvoiceSubscriptionId(invoice);
+      const customerId = billingStripeId(invoice.customer);
+      if (!subscriptionId || !customerId || !invoice.id ||
+          (invoice.billing_reason !== "subscription_create" && invoice.billing_reason !== "subscription_cycle")) {
+        return NextResponse.json({ received: true });
+      }
+      if (!event.livemode) {
+        if (!buildBillingTestEnabled()) return NextResponse.json({ received: true });
+        await requireBillingPreviewSheet();
+      }
+      const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+      const paidAt = autoDraftPaidAt(invoice, subscription);
+      if (paidAt) {
+        const result = await agentRecordAutoDraftPayment({ customerId, subscriptionId, paidAt });
+        if (result.unlinked && subscription.metadata?.[AUTO_BILLING_TAG] &&
+            invoice.billing_reason === "subscription_create") {
+          // Checkout completion can link the exact row after this first event arrives.
+          return NextResponse.json({ error: "Waiting for the Auto subscription link." }, { status: 503 });
+        }
+      }
+      return NextResponse.json({ received: true });
+    }
+
     if (live) {
       const isLegacySubscriptionEvent = async () => {
         switch (event.type) {

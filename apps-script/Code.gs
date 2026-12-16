@@ -986,6 +986,7 @@ function agentListLeads_() {
   const lastInvoiceStatusCol = ensureCol("Last Invoice Status");
   const lastPaymentDateCol = ensureCol("Last Payment Date");
   const stripeModeCol = ensureCol("Stripe Mode");
+  const autoDraftPaymentCol = headerNorm.indexOf(norm("Internal Auto Draft Payment"));
   const interestCol = headerNorm.indexOf(norm("Requested Product"));
   const partsValueCol = headerNorm.indexOf(norm("Intake Parts Value"));
   const sourceCol = headerNorm.indexOf(norm("Source"));
@@ -1028,6 +1029,7 @@ function agentListLeads_() {
       deductibles: String(row[deductiblesCol] || ""),
       discounts: String(row[discountsCol] || ""),
       renewalDate: String(row[renewalDateCol] || ""),
+      autoDraftPaidAt: apexAutoDraftPaidAt_(row[autoDraftPaymentCol], row[stripeCustomerIdCol], row[stripeSubscriptionIdCol]) || undefined,
       vehicles: String(row[vehiclesCol] || ""),
       monthlyPremium: String(row[monthlyPremiumCol] || ""),
       policyState: String(row[policyStateCol] || ""),
@@ -1181,6 +1183,57 @@ function agentUpdateLead_(id, patch) {
   logRow("agentUpdateLead", { id: id, patch: patch });
 
   return { ok: true };
+}
+
+function apexAutoDraftPaidAt_(stored, customerId, subscriptionId) {
+  try {
+    const value = JSON.parse(String(stored || "{}"));
+    if (value.customerId === customerId && value.subscriptionId === subscriptionId &&
+        Number.isSafeInteger(value.paidAt) && value.paidAt > 0) return value.paidAt;
+  } catch (_) {}
+  return 0;
+}
+
+function apexRecordAutoDraftPayment_(body) {
+  const { customerId, subscriptionId, paidAt } = body;
+  if (typeof customerId !== "string" || !/^cus_[A-Za-z0-9]+$/.test(customerId) ||
+      typeof subscriptionId !== "string" || !/^sub_[A-Za-z0-9]+$/.test(subscriptionId) ||
+      !Number.isSafeInteger(paidAt) || paidAt <= 0 || paidAt * 1000 > Date.now() + 300000) {
+    return { ok: false, error: "Invalid draft payment" };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const sh = SpreadsheetApp.getActive().getSheetByName(AGENT_LEADS_SHEET);
+    if (!sh || sh.getLastRow() < 2) return { ok: true, updated: false };
+    const rows = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+    const headers = rows[0].map(value => String(value).trim().toLowerCase());
+    const customerCol = headers.indexOf("stripe customer id");
+    const subCol = headers.indexOf("stripe subscription id");
+    const statusCol = headers.indexOf("status");
+    const policyCol = headers.indexOf("policy number");
+    if ([customerCol, subCol, statusCol, policyCol].some(col => col < 0)) return { ok: true, updated: false };
+    const matches = rows.flatMap((row, index) =>
+      index > 0 && row[customerCol] === customerId && row[subCol] === subscriptionId ? [index] : []);
+    // Never use shared email or Stripe customer alone to infer an Auto policy.
+    if (matches.length !== 1) return { ok: true, updated: false, unlinked: matches.length === 0 };
+    const index = matches[0];
+    const row = rows[index];
+    if (!["won", "active", "customer", "onboarding"].includes(String(row[statusCol]).trim().toLowerCase()) ||
+        !String(row[policyCol] || "").trim()) return { ok: true, updated: false };
+    let draftCol = headers.indexOf("internal auto draft payment");
+    if (draftCol < 0) {
+      apexAppendHeader_(sh, "Internal Auto Draft Payment");
+      draftCol = sh.getLastColumn() - 1;
+    }
+    if (apexAutoDraftPaidAt_(row[draftCol], customerId, subscriptionId) >= paidAt) {
+      return { ok: true, updated: false };
+    }
+    // Only internal draft data; never modify policy or billing fields.
+    sh.getRange(index + 1, draftCol + 1).setValue(JSON.stringify({ customerId, subscriptionId, paidAt }));
+    SpreadsheetApp.flush();
+    return { ok: true, updated: true };
+  } finally { lock.releaseLock(); }
 }
 
 function agentDeleteLead_(id) {
@@ -2366,6 +2419,7 @@ function doPost(e) {
 
       var agentActions = [
         'updatelead',
+        'recordautodraftpayment',
         'updatebuildreview',
         'deletelead',
         'deletebuildreview',
@@ -2391,6 +2445,7 @@ function doPost(e) {
         }
 
         if (action === 'interestrequest') return respond(apexInterestRequest_(body));
+        if (action === 'recordautodraftpayment') return respond(apexRecordAutoDraftPayment_(body));
         if (action === 'buildbillingtest') return respond(apexBuildBillingTest_(body));
         if (action === 'buildbillinglive') return respond(apexBuildBilling_(body, true));
 

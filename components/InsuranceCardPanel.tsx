@@ -17,14 +17,25 @@ function displayDate(value?: string) {
 }
 
 export function InsuranceCardPanel({
-  policy,
+  policy: savedPolicy,
+  paidPeriod,
   onEdit,
   onEditContact,
 }: {
   policy: InsuranceCardPolicy;
+  paidPeriod?: { effectiveDate: string; expirationDate: string } | null;
   onEdit: () => void;
   onEditContact: () => void;
 }) {
+  const effectiveDate = paidPeriod?.effectiveDate;
+  const expirationDate = paidPeriod?.expirationDate;
+  const placeholder = !savedPolicy.issuerNaic?.trim() || savedPolicy.issuerNaic.trim() === "17742";
+  const policy = useMemo(() => ({
+    ...savedPolicy,
+    issuerNaic: placeholder ? "17742" : savedPolicy.issuerNaic,
+    effectiveDate: effectiveDate || savedPolicy.effectiveDate,
+    expirationDate: expirationDate || savedPolicy.expirationDate,
+  }), [savedPolicy, placeholder, effectiveDate, expirationDate]);
   const [verified, setVerified] = useState(false);
   const [requestedCopies, setRequestedCopies] = useState<number | null>(null);
   const [mounted, setMounted] = useState(false);
@@ -57,10 +68,10 @@ export function InsuranceCardPanel({
             <div className="apex-insurance-card-address"><span>Covered mailing address</span><strong>{[policy.addressLine1, policy.addressLine2, [policy.city, policy.state?.toUpperCase()].filter(Boolean).join(", ") + ` ${policy.zip}`].filter(Boolean).join(", ")}</strong></div>
           </div>
           <div className="apex-insurance-card-footer">
-            <div><b>Apex Coverage</b> &nbsp; <b>NAIC:</b> {policy.issuerNaic}<br />Richmond, VA</div>
+            <div><b>Apex Coverage</b> &nbsp; <b>{placeholder ? "Placeholder NAIC:" : "NAIC:"}</b> {policy.issuerNaic}<br />Richmond, VA</div>
             <div className="apex-insurance-card-phone"><span>Customer Support</span>844-398-2739</div>
           </div>
-          <div className="apex-insurance-card-warning">INTERNAL DRAFT - NOT VALID PROOF OF INSURANCE</div>
+          <div className="apex-insurance-card-warning">Call to verify active coverage</div>
         </div>
       ))}
     </div>
@@ -79,9 +90,6 @@ export function InsuranceCardPanel({
         </div>
       </div>
       <div className="card-body">
-        <p className="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm font-bold text-red-900">
-          Internal draft only. Do not give these cards to customers or law enforcement.
-        </p>
         {missing.length ? (
           <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
             <p className="font-semibold">Complete these items from the issued auto policy:</p>
@@ -145,7 +153,7 @@ export function InsuranceCardPanel({
         .apex-insurance-card-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; padding-top: 7px; border-top: 1px solid #cbd5e1; font-size: 9px; line-height: 1.3; }
         .apex-insurance-card-phone { font-size: 11px; font-weight: 800; white-space: nowrap; }
         .apex-insurance-card-phone span { display: block; color: #516174; font-size: 8px; font-weight: 800; text-transform: uppercase; }
-        .apex-insurance-card-warning { margin-top: auto; padding-top: 8px; color: #b91c1c; text-align: center; font-size: 9px; font-weight: 900; letter-spacing: .04em; }
+        .apex-insurance-card-warning { margin-top: auto; padding-top: 8px; color: #000; text-align: center; font-size: 9px; font-weight: 900; letter-spacing: .04em; }
         @media (max-width: 720px) { .apex-card-sheet { grid-template-columns: 1fr; } }
         @media print {
           @page { size: letter landscape; margin: .4in; }

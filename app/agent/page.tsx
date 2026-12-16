@@ -805,16 +805,18 @@ export default function AgentDashboardPage() {
           <StatCard label="Unassigned" value={stats.unassigned} />
         </section>
 
-        <div className="mb-5 flex gap-2" role="tablist" aria-label="Agent work queue">
-          <button type="button" role="tab" aria-selected={view === "pipeline"} className={view === "pipeline" ? "apex-agent-button-primary px-4 py-2 text-sm" : "apex-agent-button-secondary px-4 py-2 text-sm"} onClick={() => { setView("pipeline"); setStatusFilter(""); }}>Pipeline</button>
-          <button type="button" role="tab" aria-selected={view === "onboarding"} className={view === "onboarding" ? "apex-agent-button-primary px-4 py-2 text-sm" : "apex-agent-button-secondary px-4 py-2 text-sm"} onClick={() => { setView("onboarding"); setStatusFilter(""); }}>Customer Setup</button>
-          <button type="button" role="tab" aria-selected={view === "closed"} className={view === "closed" ? "apex-agent-button-primary px-4 py-2 text-sm" : "apex-agent-button-secondary px-4 py-2 text-sm"} onClick={() => { setView("closed"); setStatusFilter(""); }}>Closed</button>
+        <div className="mb-5 flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Agent work queue">
+            <button type="button" role="tab" aria-selected={view === "pipeline"} className={view === "pipeline" ? "apex-agent-button-primary whitespace-nowrap px-3 py-2 text-sm" : "apex-agent-button-secondary whitespace-nowrap px-3 py-2 text-sm"} onClick={() => { setView("pipeline"); setStatusFilter(""); }}>Pipeline</button>
+            <button type="button" role="tab" aria-selected={view === "onboarding"} className={view === "onboarding" ? "apex-agent-button-primary whitespace-nowrap px-3 py-2 text-sm" : "apex-agent-button-secondary whitespace-nowrap px-3 py-2 text-sm"} onClick={() => { setView("onboarding"); setStatusFilter(""); }}>Customer Setup</button>
+            <button type="button" role="tab" aria-selected={view === "closed"} className={view === "closed" ? "apex-agent-button-primary whitespace-nowrap px-3 py-2 text-sm" : "apex-agent-button-secondary whitespace-nowrap px-3 py-2 text-sm"} onClick={() => { setView("closed"); setStatusFilter(""); }}>Closed</button>
+          </div>
+          {view === "pipeline" && <div className="flex flex-wrap gap-2 lg:border-l lg:border-blue-200/25 lg:pl-3" role="group" aria-label="Follow-up filters">
+            {([["mine", "My follow-ups"], ["all", "All requests"], ["unassigned", "Unassigned"], ["due", "Due now"], ["documents", "Documents received"]] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={workFilter === value} className={workFilter === value ? "apex-agent-button-primary whitespace-nowrap px-3 py-2 text-sm" : "apex-agent-button-secondary whitespace-nowrap px-3 py-2 text-sm"} onClick={() => { setAgentFilter(""); setWorkFilter(value); }}>{label}</button>
+            ))}
+          </div>}
         </div>
-        {view === "pipeline" && <div className="mb-4 flex flex-wrap gap-2" aria-label="Follow-up filters">
-          {([["mine", "My follow-ups"], ["all", "All requests"], ["unassigned", "Unassigned"], ["due", "Due now"], ["documents", "Documents received"]] as const).map(([value, label]) => (
-            <button key={value} type="button" aria-pressed={workFilter === value} className={workFilter === value ? "apex-agent-button-primary px-3 py-2 text-sm" : "apex-agent-button-secondary px-3 py-2 text-sm"} onClick={() => { setAgentFilter(""); setWorkFilter(value); }}>{label}</button>
-          ))}
-        </div>}
 
         <section className="apex-agent-card mb-6 grid gap-3 p-4 lg:grid-cols-[1fr_auto_auto_auto] lg:items-end">
           <div className="flex flex-col text-xs">
