@@ -1359,6 +1359,9 @@ export default function CustomerProfilePage() {
   }
 
   const auto = profile.auto;
+  const paidAutoPeriod = autoDraftPeriod(auto?.autoDraftPaidAt);
+  const shownAutoEffective = paidAutoPeriod?.effectiveDate || auto?.effectiveDate;
+  const shownAutoExpiration = paidAutoPeriod?.expirationDate || auto?.expirationDate;
   const billingAuto = profile.billingAuto;
   const primaryBuild = profile.primaryBuild;
   const display = profile.display;
@@ -1710,19 +1713,19 @@ export default function CustomerProfilePage() {
                     ["Vehicles", autoVehicleLines.length ? autoVehicleLines.join("\n") : "-"],
                     ["Deductibles", auto.deductibles || "-"],
                     ["Discounts", auto.discounts || "-"],
-                    ["Renewal Date", auto.renewalDate || "-"],
+                    ["Renewal Date", paidAutoPeriod?.expirationDate || auto.renewalDate || "-"],
                     ["Monthly Premium", formatCurrency(auto.monthlyPremium)],
                     ["Card State", display.state || "-"],
                     ["Company", "Apex Coverage"],
-                    ["NAIC", auto.issuerNaic || "-"],
-                    ["Policy Period", auto.effectiveDate && auto.expirationDate ? `${auto.effectiveDate} to ${auto.expirationDate}` : "-"],
+                    ["NAIC", auto.issuerNaic?.trim() || "17742"],
+                    ["Policy Period", shownAutoEffective && shownAutoExpiration ? `${shownAutoEffective} to ${shownAutoExpiration}` : "-"],
                   ]}
                 />
               </div>
             )}
           </section>
 
-          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={autoDraftPeriod(auto.autoDraftPaidAt)} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
+          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={paidAutoPeriod} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
 
           <section className="card">
             <div className="card-header card-header-with-actions">
