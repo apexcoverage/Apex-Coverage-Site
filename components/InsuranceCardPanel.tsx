@@ -92,7 +92,6 @@ export function InsuranceCardPanel({
       <div className="card-body">
         <p className="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm font-bold text-red-900">
           Internal draft only. Do not give these cards to customers or law enforcement.
-          {paidPeriod && " Draft dates reflect the latest verified monthly payment, not carrier-issued coverage dates."}
         </p>
         {missing.length ? (
           <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">

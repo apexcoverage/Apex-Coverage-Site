@@ -1656,7 +1656,7 @@ export default function CustomerProfilePage() {
                   <h3 className="mb-2 text-base font-semibold">Insurance card details</h3>
                   <p className="meta-text mb-4">The card uses the mailing state from Contact Info and each vehicle VIN below. Verify the NAIC and policy dates against the issued auto policy.</p>
                   <div className="form-grid">
-                    <Input label="Insurer NAIC number" value={autoForm.issuerNaic} onChange={(value) => setAutoForm((prev) => ({ ...prev, issuerNaic: value }))} />
+                    <Input label="Insurer NAIC number" placeholder="17742" value={autoForm.issuerNaic} onChange={(value) => setAutoForm((prev) => ({ ...prev, issuerNaic: value }))} />
                     <Input label="Current policy period starts" type="date" value={autoForm.effectiveDate} onChange={(value) => setAutoForm((prev) => ({ ...prev, effectiveDate: value }))} />
                     <Input label="Current policy period ends" type="date" value={autoForm.expirationDate} onChange={(value) => setAutoForm((prev) => ({ ...prev, expirationDate: value, renewalDate: value }))} />
                   </div>
@@ -1714,10 +1714,7 @@ export default function CustomerProfilePage() {
                     ["Monthly Premium", formatCurrency(auto.monthlyPremium)],
                     ["Card State", display.state || "-"],
                     ["Company", "Apex Coverage"],
-                    ["Internal draft period", (() => { const draft = autoDraftPeriod(auto.autoDraftPaidAt); return draft ? `${draft.effectiveDate} to ${draft.expirationDate}` : "Awaiting a verified monthly payment"; })()],
-                    ["Internal draft renewal", autoDraftPeriod(auto.autoDraftPaidAt)?.expirationDate || "-"],
                     ["NAIC", auto.issuerNaic || "-"],
-                    ["Internal draft NAIC", !auto.issuerNaic?.trim() || auto.issuerNaic.trim() === "17742" ? "17742 (placeholder)" : auto.issuerNaic],
                     ["Policy Period", auto.effectiveDate && auto.expirationDate ? `${auto.effectiveDate} to ${auto.expirationDate}` : "-"],
                   ]}
                 />
@@ -2342,16 +2339,18 @@ function Input({
   value,
   onChange,
   type = "text",
+  placeholder,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
+  placeholder?: string;
 }) {
   return (
     <label className="field">
       <span>{label}</span>
-      <input type={type} value={value || ""} onChange={(event) => onChange(event.target.value)} />
+      <input type={type} placeholder={placeholder} value={value || ""} onChange={(event) => onChange(event.target.value)} />
     </label>
   );
 }
