@@ -156,7 +156,7 @@ export function InsuranceCardPanel({
         .apex-insurance-card-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; padding-top: 7px; border-top: 1px solid #cbd5e1; font-size: 9px; line-height: 1.3; }
         .apex-insurance-card-phone { font-size: 11px; font-weight: 800; white-space: nowrap; }
         .apex-insurance-card-phone span { display: block; color: #516174; font-size: 8px; font-weight: 800; text-transform: uppercase; }
-        .apex-insurance-card-warning { margin-top: auto; padding-top: 8px; color: #b91c1c; text-align: center; font-size: 9px; font-weight: 900; letter-spacing: .04em; }
+        .apex-insurance-card-warning { margin-top: auto; padding-top: 8px; color: #000; text-align: center; font-size: 9px; font-weight: 900; letter-spacing: .04em; }
         @media (max-width: 720px) { .apex-card-sheet { grid-template-columns: 1fr; } }
         @media print {
           @page { size: letter landscape; margin: .4in; }
