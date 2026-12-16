@@ -4,6 +4,8 @@ import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { autoDraftPeriod } from "@/lib/autoDraftPayment";
+import { AUTO_DISCOUNT_OPTIONS } from "@/lib/quotes/options";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
 import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
@@ -43,6 +45,7 @@ type AutoLead = {
   billingStatus?: string;
   lastInvoiceStatus?: string;
   lastPaymentDate?: string;
+  autoDraftPaidAt?: number;
   stripeMode?: string;
 };
 
@@ -1357,6 +1360,9 @@ export default function CustomerProfilePage() {
   }
 
   const auto = profile.auto;
+  const paidAutoPeriod = autoDraftPeriod(auto?.autoDraftPaidAt);
+  const shownAutoEffective = paidAutoPeriod?.effectiveDate || auto?.effectiveDate;
+  const shownAutoExpiration = paidAutoPeriod?.expirationDate || auto?.expirationDate;
   const billingAuto = profile.billingAuto;
   const primaryBuild = profile.primaryBuild;
   const display = profile.display;
@@ -1423,16 +1429,6 @@ export default function CustomerProfilePage() {
         )}
 
         {profileNotice && <p className="card card-body" role="status">{profileNotice}</p>}
-        <section className="card card-body">
-          <h2>Next action</h2>
-          <p className="subtitle">{!completeMailingAddress(display) ? "Complete the mailing address before generating documents." : "Review the selected coverage and its documents."}</p>
-          <nav className="card-actions" aria-label="Profile sections">
-            <a className="link-button" href="#profile-coverage">Coverage</a>
-            <a className="link-button" href="#profile-documents">Documents</a>
-            <a className="link-button" href="#profile-billing">Billing</a>
-            <a className="link-button" href="#profile-activity">Activity</a>
-          </nav>
-        </section>
         {editingContact && (
           <section className="card">
             <div className="card-header">
@@ -1645,8 +1641,9 @@ export default function CustomerProfilePage() {
                   <Input label="Policy Number" value={autoForm.policyNumber} onChange={(value) => setAutoForm((prev) => ({ ...prev, policyNumber: value }))} />
                   <Select label="Status" value={autoForm.status} options={AUTO_STATUSES} onChange={(value) => setAutoForm((prev) => ({ ...prev, status: value }))} />
                   <Input label="Coverage" value={autoForm.coverage} onChange={(value) => setAutoForm((prev) => ({ ...prev, coverage: value }))} />
-                  <Input label="Deductibles" value={autoForm.deductibles} onChange={(value) => setAutoForm((prev) => ({ ...prev, deductibles: value }))} />
-                  <Input label="Discounts" value={autoForm.discounts} onChange={(value) => setAutoForm((prev) => ({ ...prev, discounts: value }))} />
+                  <Select label="Comprehensive Deductible" value={policyDeductible(autoForm.deductibles, "comp")} options={policyDeductibleOptions(autoForm.deductibles, "comp")} onChange={(value) => setAutoForm((prev) => ({ ...prev, deductibles: updatePolicyDeductible(prev.deductibles, "comp", value) }))} />
+                  <Select label="Collision Deductible" value={policyDeductible(autoForm.deductibles, "collision")} options={policyDeductibleOptions(autoForm.deductibles, "collision")} onChange={(value) => setAutoForm((prev) => ({ ...prev, deductibles: updatePolicyDeductible(prev.deductibles, "collision", value) }))} />
+                  <PolicyDiscounts value={autoForm.discounts} onChange={(value) => setAutoForm((prev) => ({ ...prev, discounts: value }))} />
                   <Input label="Next Renewal Date" value={autoForm.renewalDate} onChange={(value) => setAutoForm((prev) => ({ ...prev, renewalDate: value }))} />
                   <Input label="Monthly Premium" value={autoForm.monthlyPremium} onChange={(value) => setAutoForm((prev) => ({ ...prev, monthlyPremium: value }))} />
                 </div>
@@ -1654,7 +1651,7 @@ export default function CustomerProfilePage() {
                   <h3 className="mb-2 text-base font-semibold">Insurance card details</h3>
                   <p className="meta-text mb-4">The card uses the mailing state from Contact Info and each vehicle VIN below. Verify the NAIC and policy dates against the issued auto policy.</p>
                   <div className="form-grid">
-                    <Input label="Insurer NAIC number" value={autoForm.issuerNaic} onChange={(value) => setAutoForm((prev) => ({ ...prev, issuerNaic: value }))} />
+                    <Input label="Insurer NAIC number" placeholder="17742" value={autoForm.issuerNaic} onChange={(value) => setAutoForm((prev) => ({ ...prev, issuerNaic: value }))} />
                     <Input label="Current policy period starts" type="date" value={autoForm.effectiveDate} onChange={(value) => setAutoForm((prev) => ({ ...prev, effectiveDate: value }))} />
                     <Input label="Current policy period ends" type="date" value={autoForm.expirationDate} onChange={(value) => setAutoForm((prev) => ({ ...prev, expirationDate: value, renewalDate: value }))} />
                   </div>
@@ -1708,19 +1705,19 @@ export default function CustomerProfilePage() {
                     ["Vehicles", autoVehicleLines.length ? autoVehicleLines.join("\n") : "-"],
                     ["Deductibles", auto.deductibles || "-"],
                     ["Discounts", auto.discounts || "-"],
-                    ["Renewal Date", auto.renewalDate || "-"],
+                    ["Renewal Date", paidAutoPeriod?.expirationDate || auto.renewalDate || "-"],
                     ["Monthly Premium", formatCurrency(auto.monthlyPremium)],
                     ["Card State", display.state || "-"],
                     ["Company", "Apex Coverage"],
-                    ["NAIC", auto.issuerNaic || "-"],
-                    ["Policy Period", auto.effectiveDate && auto.expirationDate ? `${auto.effectiveDate} to ${auto.expirationDate}` : "-"],
+                    ["NAIC", auto.issuerNaic?.trim() || "17742"],
+                    ["Policy Period", shownAutoEffective && shownAutoExpiration ? `${shownAutoEffective} to ${shownAutoExpiration}` : "-"],
                   ]}
                 />
               </div>
             )}
           </section>
 
-          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
+          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={paidAutoPeriod} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
 
           <section className="card">
             <div className="card-header card-header-with-actions">
@@ -2332,21 +2329,70 @@ function CoverageBadge({ label, active }: { label: string; active: boolean }) {
   );
 }
 
+const POLICY_DEDUCTIBLES = ["$250", "$500", "$1,000", "$1,500", "$2,000"];
+type PolicyDeductibleKind = "comp" | "collision";
+
+function policyDeductible(value: string, kind: PolicyDeductibleKind) {
+  const first = value.split(";", 1)[0];
+  const match = first.match(kind === "comp"
+    ? /\bcomp(?:rehensive)?\s*[:=-]?\s*\$?([0-9][0-9,]*)/i
+    : /\bcoll(?:ision)?\s*[:=-]?\s*\$?([0-9][0-9,]*)/i);
+  return match ? `$${Number(match[1].replace(/,/g, "")).toLocaleString("en-US")}` : "";
+}
+
+function policyDeductibleOptions(value: string, kind: PolicyDeductibleKind) {
+  const old = policyDeductible(value, kind);
+  return ["", ...POLICY_DEDUCTIBLES, ...(old && !POLICY_DEDUCTIBLES.includes(old) ? [old] : [])];
+}
+
+function updatePolicyDeductible(previous: string, kind: PolicyDeductibleKind, value: string) {
+  const comp = kind === "comp" ? value : policyDeductible(previous, "comp");
+  const collision = kind === "collision" ? value : policyDeductible(previous, "collision");
+  const amount = (v: string) => v.replace(/[$,]/g, "") || "N/A";
+  const [, ...otherVehicles] = previous.split(";");
+  return [comp || collision ? `Comp ${amount(comp)} / Collision ${amount(collision)}` : "", ...otherVehicles].join(";");
+}
+
+function PolicyDiscounts({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const selected = value.split(/[;,\n]+/).map((entry) => entry.trim()).filter(Boolean);
+  const canonical = (entry: string) => AUTO_DISCOUNT_OPTIONS.find((option) => option.toLowerCase() === entry.toLowerCase()) || entry;
+  const matching = [...new Set(selected.map(canonical))];
+  const options = [...new Set([...AUTO_DISCOUNT_OPTIONS, ...matching])];
+  return (
+    <div className="field">
+      <span>Discounts</span>
+      <details>
+        <summary className="cursor-pointer rounded-md border border-slate-300 px-3 py-2">{matching.length ? matching.join(", ") : "Select discounts"}</summary>
+        <fieldset aria-label="Discounts" className="mt-2 space-y-2 rounded-md border border-slate-300 p-3">
+          {options.map((option) => (
+            <label key={option} className="flex items-center gap-2">
+              <input className="!w-auto" type="checkbox" checked={matching.includes(option)} onChange={(event) => onChange((event.target.checked ? [...matching, option] : matching.filter((item) => item !== option)).join(", "))} />
+              {option}
+            </label>
+          ))}
+        </fieldset>
+      </details>
+    </div>
+  );
+}
+
 function Input({
   label,
   value,
   onChange,
   type = "text",
+  placeholder,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
+  placeholder?: string;
 }) {
   return (
     <label className="field">
       <span>{label}</span>
-      <input type={type} value={value || ""} onChange={(event) => onChange(event.target.value)} />
+      <input type={type} placeholder={placeholder} value={value || ""} onChange={(event) => onChange(event.target.value)} />
     </label>
   );
 }
