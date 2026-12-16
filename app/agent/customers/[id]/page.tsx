@@ -4,6 +4,7 @@ import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { autoDraftPeriod } from "@/lib/autoDraftPayment";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
 import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
@@ -43,6 +44,7 @@ type AutoLead = {
   billingStatus?: string;
   lastInvoiceStatus?: string;
   lastPaymentDate?: string;
+  autoDraftPaidAt?: number;
   stripeMode?: string;
 };
 
@@ -1712,7 +1714,10 @@ export default function CustomerProfilePage() {
                     ["Monthly Premium", formatCurrency(auto.monthlyPremium)],
                     ["Card State", display.state || "-"],
                     ["Company", "Apex Coverage"],
+                    ["Internal draft period", (() => { const draft = autoDraftPeriod(auto.autoDraftPaidAt); return draft ? `${draft.effectiveDate} to ${draft.expirationDate}` : "Awaiting a verified monthly payment"; })()],
+                    ["Internal draft renewal", autoDraftPeriod(auto.autoDraftPaidAt)?.expirationDate || "-"],
                     ["NAIC", auto.issuerNaic || "-"],
+                    ["Internal draft NAIC", !auto.issuerNaic?.trim() || auto.issuerNaic.trim() === "17742" ? "17742 (placeholder)" : auto.issuerNaic],
                     ["Policy Period", auto.effectiveDate && auto.expirationDate ? `${auto.effectiveDate} to ${auto.expirationDate}` : "-"],
                   ]}
                 />
@@ -1720,7 +1725,7 @@ export default function CustomerProfilePage() {
             )}
           </section>
 
-          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
+          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={autoDraftPeriod(auto.autoDraftPaidAt)} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
 
           <section className="card">
             <div className="card-header card-header-with-actions">

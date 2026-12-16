@@ -213,3 +213,29 @@ test("agent cross-sell actions add pipeline interest without activating or issui
   assert.equal(update.status, "New");
   assert.equal(update.policyNumber, undefined);
 });
+
+test("internal Auto draft payment advances only the uniquely linked policy and never rewrites issued dates", () => {
+  const { context, sheets, email } = fixture();
+  const leads = mockSheet();
+  leads.rows.push(
+    ["Status", "Policy Number", "Stripe Customer ID", "Stripe Subscription ID", "Policy Effective Date", "Policy Expiration Date", "Renewal Date"],
+    ["Won", "POL-1", "cus_a", "sub_a", "2026-01-02", "2027-01-02", "2027-01-02"],
+    ["Won", "POL-2", "cus_a", "sub_b", "2026-02-02", "2027-02-02", "2027-02-02"]
+  );
+  sheets.set("Leads", leads);
+  const request = (subscriptionId, paidAt, secret = "test-only") => context.doPost({
+    postData: { type: "application/json", contents: JSON.stringify({
+      agent: 1, secret, action: "recordautodraftpayment", customerId: "cus_a", subscriptionId, paidAt,
+    }) },
+  });
+  const feb = Date.parse("2026-02-05T16:00:00Z") / 1000;
+  assert.equal(request("sub_a", feb, "wrong").ok, false);
+  assert.equal(request("sub_wrong", feb).unlinked, true);
+  assert.equal(request("sub_a", feb).updated, true);
+  assert.equal(request("sub_a", feb).updated, false);
+  assert.equal(request("sub_a", feb - 86400).updated, false);
+  assert.deepEqual(leads.rows[1].slice(4, 7), ["2026-01-02", "2027-01-02", "2027-01-02"]);
+  assert.equal(JSON.parse(leads.rows[1][7]).paidAt, feb);
+  assert.equal(leads.rows[2][7], undefined);
+  assert.equal(email.length, 0);
+});

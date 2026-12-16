@@ -108,6 +108,12 @@ export async function requireBillingPreviewSheet() {
   if (buildBillingTestEnabled()) await agentBuildBillingTest({ mode: "ready" });
 }
 
+export async function agentRecordAutoDraftPayment(payload: {
+  customerId: string; subscriptionId: string; paidAt: number;
+}) {
+  return postAgentAction("recordautodraftpayment", payload);
+}
+
 export async function agentUpdateLead(id: number, patch: Record<string, any>) {
   return postAgentAction("updatelead", { id, patch });
 }

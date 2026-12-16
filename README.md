@@ -37,3 +37,18 @@ saves information without activating coverage. Agents explicitly confirm
 binding requirements before marking auto and build products active separately.
 The Apps Script `Code.gs` and `FollowUps.gs` changes must be deployed in the
 existing spreadsheet project so setup stops lead follow-up messages.
+
+### Internal Auto card payment dates
+
+Drafts are not proof of coverage. The default draft NAIC is a labeled placeholder
+(17742); it is never written as a carrier identifier. A successful first or
+recurring monthly payment can set the draft's effective date and its same-day
+next-month end in Eastern time (clamped to month-end). These values do not
+replace the issued policy dates or change any Stripe payments or invoice display.
+
+Before enabling this on an isolated preview, deploy the matching `Code.gs` to
+the preview spreadsheet, subscribe the preview Stripe webhook to
+`invoice.payment_succeeded`, and set `APEX_AUTO_DRAFT_PAYMENT_DATES=1` on that
+preview only. Test initial payments, failed payments, month-end, and an existing
+combined policy. Payments must match a unique Auto row by customer and
+subscription; there is no historical replay or inference from a shared customer.

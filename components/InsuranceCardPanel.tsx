@@ -17,14 +17,25 @@ function displayDate(value?: string) {
 }
 
 export function InsuranceCardPanel({
-  policy,
+  policy: savedPolicy,
+  paidPeriod,
   onEdit,
   onEditContact,
 }: {
   policy: InsuranceCardPolicy;
+  paidPeriod?: { effectiveDate: string; expirationDate: string } | null;
   onEdit: () => void;
   onEditContact: () => void;
 }) {
+  const effectiveDate = paidPeriod?.effectiveDate;
+  const expirationDate = paidPeriod?.expirationDate;
+  const placeholder = !savedPolicy.issuerNaic?.trim() || savedPolicy.issuerNaic.trim() === "17742";
+  const policy = useMemo(() => ({
+    ...savedPolicy,
+    issuerNaic: placeholder ? "17742" : savedPolicy.issuerNaic,
+    effectiveDate: effectiveDate || savedPolicy.effectiveDate,
+    expirationDate: expirationDate || savedPolicy.expirationDate,
+  }), [savedPolicy, placeholder, effectiveDate, expirationDate]);
   const [verified, setVerified] = useState(false);
   const [requestedCopies, setRequestedCopies] = useState<number | null>(null);
   const [mounted, setMounted] = useState(false);
@@ -57,7 +68,7 @@ export function InsuranceCardPanel({
             <div className="apex-insurance-card-address"><span>Covered mailing address</span><strong>{[policy.addressLine1, policy.addressLine2, [policy.city, policy.state?.toUpperCase()].filter(Boolean).join(", ") + ` ${policy.zip}`].filter(Boolean).join(", ")}</strong></div>
           </div>
           <div className="apex-insurance-card-footer">
-            <div><b>Apex Coverage</b> &nbsp; <b>NAIC:</b> {policy.issuerNaic}<br />Richmond, VA</div>
+            <div><b>Apex Coverage</b> &nbsp; <b>{placeholder ? "Placeholder NAIC:" : "NAIC:"}</b> {policy.issuerNaic}<br />Richmond, VA</div>
             <div className="apex-insurance-card-phone"><span>Customer Support</span>844-398-2739</div>
           </div>
           <div className="apex-insurance-card-warning">INTERNAL DRAFT - NOT VALID PROOF OF INSURANCE</div>
@@ -81,6 +92,7 @@ export function InsuranceCardPanel({
       <div className="card-body">
         <p className="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm font-bold text-red-900">
           Internal draft only. Do not give these cards to customers or law enforcement.
+          {paidPeriod && " Draft dates reflect the latest verified monthly payment, not carrier-issued coverage dates."}
         </p>
         {missing.length ? (
           <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
