@@ -11,6 +11,6 @@ export const metadata: Metadata = {
 export default async function AgentLayout({ children }: { children: React.ReactNode }) {
   const session = await requireEmployeeSession(headers().get('x-apex-agent-path') || '/agent');
   return <><EmployeeBar name={session.user.name} role={session.user.role} />
-    {agentReviewPreview() && <div className="bg-amber-100 px-4 py-2 text-center text-sm font-semibold text-amber-950">Test preview · Sample data only · Changes are not saved</div>}
+    {agentReviewPreview() && <div className="bg-amber-100 px-4 py-2 text-center text-sm font-semibold text-amber-950">Test preview · Sample data only · Edits stay in this browser</div>}
     {children}</>;
 }

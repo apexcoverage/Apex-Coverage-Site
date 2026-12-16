@@ -5,6 +5,7 @@ import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { autoDraftPeriod } from "@/lib/autoDraftPayment";
+import { AUTO_DISCOUNT_OPTIONS } from "@/lib/quotes/options";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
 import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
@@ -1650,8 +1651,9 @@ export default function CustomerProfilePage() {
                   <Input label="Policy Number" value={autoForm.policyNumber} onChange={(value) => setAutoForm((prev) => ({ ...prev, policyNumber: value }))} />
                   <Select label="Status" value={autoForm.status} options={AUTO_STATUSES} onChange={(value) => setAutoForm((prev) => ({ ...prev, status: value }))} />
                   <Input label="Coverage" value={autoForm.coverage} onChange={(value) => setAutoForm((prev) => ({ ...prev, coverage: value }))} />
-                  <Input label="Deductibles" value={autoForm.deductibles} onChange={(value) => setAutoForm((prev) => ({ ...prev, deductibles: value }))} />
-                  <Input label="Discounts" value={autoForm.discounts} onChange={(value) => setAutoForm((prev) => ({ ...prev, discounts: value }))} />
+                  <Select label="Comprehensive Deductible" value={policyDeductible(autoForm.deductibles, "comp")} options={policyDeductibleOptions(autoForm.deductibles, "comp")} onChange={(value) => setAutoForm((prev) => ({ ...prev, deductibles: updatePolicyDeductible(prev.deductibles, "comp", value) }))} />
+                  <Select label="Collision Deductible" value={policyDeductible(autoForm.deductibles, "collision")} options={policyDeductibleOptions(autoForm.deductibles, "collision")} onChange={(value) => setAutoForm((prev) => ({ ...prev, deductibles: updatePolicyDeductible(prev.deductibles, "collision", value) }))} />
+                  <PolicyDiscounts value={autoForm.discounts} onChange={(value) => setAutoForm((prev) => ({ ...prev, discounts: value }))} />
                   <Input label="Next Renewal Date" value={autoForm.renewalDate} onChange={(value) => setAutoForm((prev) => ({ ...prev, renewalDate: value }))} />
                   <Input label="Monthly Premium" value={autoForm.monthlyPremium} onChange={(value) => setAutoForm((prev) => ({ ...prev, monthlyPremium: value }))} />
                 </div>
@@ -2334,6 +2336,53 @@ function CoverageBadge({ label, active }: { label: string; active: boolean }) {
     <span className={`coverage-pill ${active ? "coverage-active" : "coverage-inactive"}`}>
       {label}: {active ? "Active" : "Not Active"}
     </span>
+  );
+}
+
+const POLICY_DEDUCTIBLES = ["$250", "$500", "$1,000", "$1,500", "$2,000"];
+type PolicyDeductibleKind = "comp" | "collision";
+
+function policyDeductible(value: string, kind: PolicyDeductibleKind) {
+  const first = value.split(";", 1)[0];
+  const match = first.match(kind === "comp"
+    ? /\bcomp(?:rehensive)?\s*[:=-]?\s*\$?([0-9][0-9,]*)/i
+    : /\bcoll(?:ision)?\s*[:=-]?\s*\$?([0-9][0-9,]*)/i);
+  return match ? `$${Number(match[1].replace(/,/g, "")).toLocaleString("en-US")}` : "";
+}
+
+function policyDeductibleOptions(value: string, kind: PolicyDeductibleKind) {
+  const old = policyDeductible(value, kind);
+  return ["", ...POLICY_DEDUCTIBLES, ...(old && !POLICY_DEDUCTIBLES.includes(old) ? [old] : [])];
+}
+
+function updatePolicyDeductible(previous: string, kind: PolicyDeductibleKind, value: string) {
+  const comp = kind === "comp" ? value : policyDeductible(previous, "comp");
+  const collision = kind === "collision" ? value : policyDeductible(previous, "collision");
+  const amount = (v: string) => v.replace(/[$,]/g, "") || "N/A";
+  const [, ...otherVehicles] = previous.split(";");
+  return [comp || collision ? `Comp ${amount(comp)} / Collision ${amount(collision)}` : "", ...otherVehicles].join(";");
+}
+
+function PolicyDiscounts({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const selected = value.split(/[;,\n]+/).map((entry) => entry.trim()).filter(Boolean);
+  const canonical = (entry: string) => AUTO_DISCOUNT_OPTIONS.find((option) => option.toLowerCase() === entry.toLowerCase()) || entry;
+  const matching = [...new Set(selected.map(canonical))];
+  const options = [...new Set([...AUTO_DISCOUNT_OPTIONS, ...matching])];
+  return (
+    <div className="field">
+      <span>Discounts</span>
+      <details>
+        <summary className="cursor-pointer rounded-md border border-slate-300 px-3 py-2">{matching.length ? matching.join(", ") : "Select discounts"}</summary>
+        <fieldset aria-label="Discounts" className="mt-2 space-y-2 rounded-md border border-slate-300 p-3">
+          {options.map((option) => (
+            <label key={option} className="flex items-center gap-2">
+              <input className="!w-auto" type="checkbox" checked={matching.includes(option)} onChange={(event) => onChange((event.target.checked ? [...matching, option] : matching.filter((item) => item !== option)).join(", "))} />
+              {option}
+            </label>
+          ))}
+        </fieldset>
+      </details>
+    </div>
   );
 }
 

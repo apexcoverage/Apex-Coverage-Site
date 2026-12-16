@@ -1,7 +1,7 @@
 // lib/agentAppsScript.ts
 import "server-only";
 import { agentReviewPreview } from "./agentPreview";
-import { reviewPreviewRows } from "./agentPreviewFixtures";
+import { reviewPreviewRows, saveReviewPreviewRow } from "./agentPreviewFixtures";
 import { buildBillingTestEnabled } from "./buildBillingTest";
 import type { BillingRecords } from "./liveBuildBilling";
 
@@ -57,7 +57,12 @@ async function getAgentAction(action: string, params?: Record<string, string>) {
 }
 
 async function postAgentAction(action: string, payload: Record<string, any>) {
-  if (agentReviewPreview()) throw new Error("The review preview is read-only.");
+  if (agentReviewPreview()) {
+    if (action === "updatelead" || action === "updatebuildreview") {
+      return saveReviewPreviewRow(action, payload.id, payload.patch);
+    }
+    throw new Error("That action is not available on sample records.");
+  }
   assertAgentEnv();
 
   const body = {

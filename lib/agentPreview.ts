@@ -6,7 +6,7 @@ export function agentReviewPreview() {
 
 export function reviewPreviewCanCallApi(path: string, method: string) {
   if (method === "POST") {
-    return path === "/api/internal/auth/login" || path === "/api/internal/auth/logout";
+    return ["/api/internal/auth/login", "/api/internal/auth/logout", "/api/agent/customers/update", "/api/agent/leads", "/api/agent/build-reviews"].includes(path);
   }
   if (method === "GET" || method === "HEAD") {
     return ["/api/internal/auth/me", "/api/agent/leads", "/api/agent/build-reviews", "/api/agent/payments"].includes(path);
