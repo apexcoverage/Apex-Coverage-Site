@@ -53,7 +53,7 @@ export function InsuranceCardPanel({
         <div className="apex-insurance-card" key={`${vehicle.vin}-${sheetIndex}-${cardIndex}`}>
           <div className="apex-insurance-card-header">
             <div>
-              <div className="apex-insurance-card-eyebrow">{policy.state?.toUpperCase()} AUTO POLICY</div>
+              <div className="apex-insurance-card-eyebrow">{policy.state?.toUpperCase()} AUTO POLICY · INTERNAL DRAFT · NOT VALID PROOF OF INSURANCE</div>
               <strong>Apex Coverage</strong>
             </div>
             <img src="/Apex_Shield_Email.png" alt="Apex Coverage shield" />
@@ -71,7 +71,7 @@ export function InsuranceCardPanel({
             <div><b>Apex Coverage</b> &nbsp; <b>{placeholder ? "Placeholder NAIC:" : "NAIC:"}</b> {policy.issuerNaic}<br />Richmond, VA</div>
             <div className="apex-insurance-card-phone"><span>Customer Support</span>844-398-2739</div>
           </div>
-          <div className="apex-insurance-card-warning">CALL TO VERIFY ACTIVE COVERAGE · INTERNAL DRAFT · NOT VALID PROOF OF INSURANCE</div>
+          <div className="apex-insurance-card-warning">Call to verify active coverage</div>
         </div>
       ))}
     </div>
