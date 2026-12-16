@@ -1,5 +1,7 @@
 // lib/agentAppsScript.ts
 import "server-only";
+import { agentReviewPreview } from "./agentPreview";
+import { reviewPreviewRows } from "./agentPreviewFixtures";
 import { buildBillingTestEnabled } from "./buildBillingTest";
 import type { BillingRecords } from "./liveBuildBilling";
 
@@ -38,6 +40,7 @@ async function parseAgentResponse(res: Response, label: string) {
 }
 
 async function getAgentAction(action: string, params?: Record<string, string>) {
+  if (agentReviewPreview()) return { ok: true, rows: reviewPreviewRows(action) };
   assertAgentEnv();
 
   const url = new URL(AGENT_URL!);
@@ -54,6 +57,7 @@ async function getAgentAction(action: string, params?: Record<string, string>) {
 }
 
 async function postAgentAction(action: string, payload: Record<string, any>) {
+  if (agentReviewPreview()) throw new Error("The review preview is read-only.");
   assertAgentEnv();
 
   const body = {
