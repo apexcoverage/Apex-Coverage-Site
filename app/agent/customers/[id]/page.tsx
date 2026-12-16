@@ -1429,16 +1429,6 @@ export default function CustomerProfilePage() {
         )}
 
         {profileNotice && <p className="card card-body" role="status">{profileNotice}</p>}
-        <section className="card card-body">
-          <h2>Next action</h2>
-          <p className="subtitle">{!completeMailingAddress(display) ? "Complete the mailing address before generating documents." : "Review the selected coverage and its documents."}</p>
-          <nav className="card-actions" aria-label="Profile sections">
-            <a className="link-button" href="#profile-coverage">Coverage</a>
-            <a className="link-button" href="#profile-documents">Documents</a>
-            <a className="link-button" href="#profile-billing">Billing</a>
-            <a className="link-button" href="#profile-activity">Activity</a>
-          </nav>
-        </section>
         {editingContact && (
           <section className="card">
             <div className="card-header">
