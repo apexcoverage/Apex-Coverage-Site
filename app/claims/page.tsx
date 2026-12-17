@@ -45,7 +45,7 @@ export default function ClaimsPage() {
               ))}
             </div>
             <div className="mt-6 rounded-2xl border border-white/15 bg-white/10 p-4 text-sm text-blue-50/90 backdrop-blur">
-              <b>Emergency?</b> Call{" "}
+              If you need immediate police, fire, or medical help, call 911. For help with a claim, call Apex Coverage at{" "}
               <a className="font-black underline" href="tel:+18443982739">
                 844-398-2739
               </a>.
