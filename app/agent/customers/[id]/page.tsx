@@ -2276,6 +2276,40 @@ export default function CustomerProfilePage() {
           padding: 0;
         }
 
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button) {
+          border-radius: 0.375rem;
+          padding: 0.5rem 0.75rem;
+          font-weight: 600;
+          max-width: 100%;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.15);
+          transition: filter 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):enabled:hover {
+          filter: brightness(0.88);
+          box-shadow: 0 2px 5px rgba(15, 23, 42, 0.24);
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):enabled:active {
+          transform: translateY(1px);
+          box-shadow: none;
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):focus-visible {
+          outline: 2px solid #2563eb;
+          outline-offset: 2px;
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):disabled {
+          box-shadow: none;
+          filter: none;
+          transform: none;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline) { transition: none; }
+        }
+
         .coverage-pill {
           border-radius: 999px;
           display: inline-flex;
