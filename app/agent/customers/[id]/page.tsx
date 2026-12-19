@@ -1671,30 +1671,25 @@ export default function CustomerProfilePage() {
             </div>
           </section>
 
-          <section className="grid-two">
-            <section className="card">
-              <div className="card-header">
-                <h2>Contact Info</h2>
-              </div>
-              <div className="card-body">
-                <Details
-                  rows={[
-                    ["Name", display.name],
-                    ["Phone", display.phone],
-                    ["Email", display.email],
-                    ["Mailing Address", mailingAddress(display)],
-                    ["ZIP", display.zip],
-                    ["Date of Birth", display.dob],
-                  ]}
-                />
-              </div>
-              <CardActions>
-                <button className="btn-secondary" onClick={openContactEditor}>
-                  Edit contact details
-                </button>
-              </CardActions>
-            </section>
-
+          <section className="card contact-card">
+            <div className="card-header card-header-with-actions">
+              <h2>Contact Info</h2>
+              <button className="btn-secondary" onClick={openContactEditor}>
+                Edit contact details
+              </button>
+            </div>
+            <div className="card-body">
+              <Details
+                rows={[
+                  ["Name", display.name],
+                  ["Phone", display.phone],
+                  ["Email", display.email],
+                  ["Mailing Address", mailingAddress(display)],
+                  ["ZIP", display.zip],
+                  ["Date of Birth", display.dob],
+                ]}
+              />
+            </div>
           </section>
 
           <section className="card">
@@ -2171,6 +2166,30 @@ export default function CustomerProfilePage() {
         .details-list dd {
           margin: 0;
           white-space: pre-wrap;
+        }
+
+        .contact-card .card-header {
+          flex-wrap: wrap;
+          row-gap: 0.5rem;
+          padding-block: 0.65rem;
+        }
+
+        .contact-card .card-body {
+          padding-block: 0.75rem;
+        }
+
+        .contact-card .details-list {
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+          gap: 0.75rem 1.25rem;
+        }
+
+        .contact-card .details-list div {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 0.1rem;
+        }
+
+        .contact-card .details-list dd {
+          overflow-wrap: anywhere;
         }
 
         .activity-log-scroll {
