@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPhoneDisplay } from "@/lib/phoneDisplay";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -224,7 +225,7 @@ export default function QuotesDashboard({
                     <td className="px-3 py-3">
                       <div className="font-medium">{quote.customer.name}</div>
                       <div className="text-xs text-slate-500">
-                        {quote.customer.email || quote.customer.phone || "-"}
+                        {quote.customer.email || formatPhoneDisplay(quote.customer.phone) || "-"}
                       </div>
                     </td>
                     <td className="px-3 py-3 text-xs text-slate-700">

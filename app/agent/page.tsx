@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPhoneDisplay } from "@/lib/phoneDisplay";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -928,7 +929,7 @@ export default function AgentDashboardPage() {
                       <td className="px-3 py-3">
                         <div className="font-medium">{item.name || "-"}</div>
                         <div className="mt-1 text-xs text-gray-500">
-                          {item.phone ? <a className="underline" href={"tel:" + item.phone}>{item.phone}</a> : "-"}
+                          {item.phone ? <a className="underline" href={"tel:" + item.phone}>{formatPhoneDisplay(item.phone)}</a> : "-"}
                         </div>
                         <div className="text-xs text-gray-500">
                           {item.email && <a className="underline" href={"mailto:" + item.email}>{item.email}</a>}
