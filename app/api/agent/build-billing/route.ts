@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
-import { agentBuildBillingLive, agentBuildBillingTest, agentListLeads, agentLiveBillingRecords } from "@/lib/agentAppsScript";
+import { agentBuildBillingLive, agentBuildBillingTest, agentListBuildReviews, agentListLeads, agentLiveBillingRecords } from "@/lib/agentAppsScript";
+import { agentReviewPreview } from "@/lib/agentPreview";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
-import { buildBillingEmail, buildBillingTestEnabled, buildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
+import { buildBillingEmail, buildBillingTestEnabled, storedBuildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
 import { BuildBillingError, findBuildSubscriptions, getSharedBillingTestCustomer, readBuildInvoiceHistory, readBuildTestBilling, startBuildTestCheckout } from "@/lib/buildStripeBilling";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import { checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
@@ -39,10 +40,17 @@ function failed(reason: unknown) {
 export async function GET(request: Request) {
   const denied = await requireEmployeeApi(request);
   if (denied) return denied;
-  const live = liveBuildBillingEnabled();
-  if (!live && !buildBillingTestEnabled()) return json({ ok: false, error: "Build billing is disabled." }, 404);
   const id = idOf(new URL(request.url).searchParams.get("buildId"));
   if (!id) return json({ ok: false, error: "Select a valid Build record." }, 400);
+  if (agentReviewPreview()) {
+    const { rows } = await agentListBuildReviews();
+    const sample = rows?.find((row: { id: number }) => row.id === id);
+    if (!sample) return json({ ok: false, error: "Build sample not found." }, 404);
+    return json({ ok: true, live: false, premiumCents: storedBuildPremiumCents(sample.buildMonthlyPremiumCents),
+      status: "Sample only", pendingCancel: false, nextBillingAt: null, canStart: false, canCancel: false, invoices: [] });
+  }
+  const live = liveBuildBillingEnabled();
+  if (!live && !buildBillingTestEnabled()) return json({ ok: false, error: "Build billing is disabled." }, 404);
 
   try {
     const record = await buildRecord(id, live);
@@ -64,7 +72,7 @@ export async function GET(request: Request) {
       ok: true, ...state, live,
       canStart: state.canStart && !needsReview && isCoverageCustomer("build", record),
       needsReview,
-      premiumCents: state.subscriptionPremiumCents ?? (Number(record.premiumCents) || null),
+      premiumCents: state.canStart ? storedBuildPremiumCents(record.premiumCents) : state.subscriptionPremiumCents,
     });
   } catch (reason) {
     return failed(reason);
@@ -74,6 +82,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const denied = await requireEmployeeApi(request);
   if (denied) return denied;
+  if (agentReviewPreview()) return json({ ok: false, error: "Billing actions are disabled in the sample preview." }, 403);
   const live = liveBuildBillingEnabled();
   if (!live && !buildBillingTestEnabled()) return json({ ok: false, error: "Build billing is disabled." }, 404);
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
@@ -112,8 +121,10 @@ export async function POST(request: Request) {
       return json({ ok: true });
     }
 
-    const cents = buildPremiumCents(body.premium);
-    if (!cents) return json({ ok: false, error: "Enter a valid Build monthly premium of at least $0.50." }, 400);
+    const cents = storedBuildPremiumCents(record.premiumCents);
+    if (cents === null || body.expectedPremiumCents !== cents) {
+      return json({ ok: false, error: "Save or refresh the Build monthly premium before starting checkout. No payment was started." }, 409);
+    }
     if (!isCoverageCustomer("build", record)) return json({ ok: false, error: "Activate the Build plan before starting checkout." }, 409);
     let customerId: string;
     if (liveState) {
@@ -136,7 +147,6 @@ export async function POST(request: Request) {
       key: reserved.key, customer: customerId, cents, origin: new URL(request.url).origin, live,
       customerPath: "/agent/customers/build-" + id,
     });
-    await buildRecord(id, live, { ...binding, premiumCents: cents });
     return json({ ok: true, url });
   } catch (reason) {
     return failed(reason);

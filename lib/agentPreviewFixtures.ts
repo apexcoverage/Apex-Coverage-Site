@@ -4,8 +4,9 @@ import { cookies } from "next/headers";
 
 const fields = new Set([
   "name", "email", "phone", "zip", "addressLine1", "addressLine2", "city", "state", "dob", "agent",
-  "policyNumber", "coverage", "deductibles", "discounts", "renewalDate", "vehicles", "monthlyPremium",
+  "policyNumber", "coverage", "deductibles", "discounts", "renewalDate", "vehicles", "monthlyPremium", "buildMonthlyPremiumCents", "buildTier",
   "policyState", "issuerName", "issuerNaic", "issuerAddress", "effectiveDate", "expirationDate",
+  "titleStatus", "vehicleUse", "professionalInstallStatus", "documentation", "drivingHistory", "claimHistory",
   "cardVehicles", "status", "year", "make", "model", "vin", "parts", "partsValue",
   "followUpDate", "documentsReceived", "totalValue", "coverageAmount", "notes", "deductible", "paymentPlan",
 ]);
@@ -39,7 +40,13 @@ function allowedPatch(input: unknown): Record<string, string | number | boolean>
 export function saveReviewPreviewRow(action: "updatelead" | "updatebuildreview", id: number, input: unknown) {
   const list = action === "updatelead" ? "listLeads" : "listBuildReviews";
   if (!sampleRows(list).some(row => row.id === id)) throw new Error("Only an existing sample record can be edited.");
-  const patch = { ...readPatch(id), ...allowedPatch(input) };
+  const changes = allowedPatch(input);
+  if (action === "updatelead") {
+    delete changes.buildMonthlyPremiumCents;
+    delete changes.buildTier;
+  }
+  if (action === "updatebuildreview") delete changes.monthlyPremium;
+  const patch = { ...readPatch(id), ...changes };
   const cleartext = Buffer.from(JSON.stringify(patch));
   if (cleartext.byteLength > 2300) throw new Error("This sample is too large to keep in this browser.");
   const iv = randomBytes(12);
@@ -51,7 +58,9 @@ export function saveReviewPreviewRow(action: "updatelead" | "updatebuildreview",
     path: "/api/agent", httpOnly: true, secure: process.env.NODE_ENV === "production",
     sameSite: "strict", maxAge: 60 * 60 * 24 * 7,
   });
-  return { ok: true };
+  return { ok: true,
+    premiumSaved: action === "updatebuildreview" && Object.prototype.hasOwnProperty.call(changes, "buildMonthlyPremiumCents"),
+    tierSaved: action === "updatebuildreview" && Object.prototype.hasOwnProperty.call(changes, "buildTier") };
 }
 
 export function reviewPreviewRows(action: string) {
@@ -67,7 +76,8 @@ function sampleRows(action: string): Record<string, unknown>[] {
     { id: 3, ...vehicle, name: "Sample Pipeline Lead", email: "pipeline@example.test", status: "New", documentsReceived: false, requestReference: "PREVIEW-0001" },
   ];
   if (action === "listBuildReviews") return [
-    { id: 4, ...sample, ...vehicle, status: "Active", policyNumber: "DEMO-BUILD-0001", monthlyPremium: "49.00", buildName: "Sample Build coverage" },
+    { id: 4, ...sample, ...vehicle, status: "Active", policyNumber: "DEMO-BUILD-0001", buildMonthlyPremiumCents: 4900, tierInterest: "Apex", documentation: "Receipts, Legacy inspection report",
+      professionalInstallStatus: "Prior-owner installation, details on file", buildName: "Sample Build coverage" },
   ];
   return [];
 }

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
+import { storedBuildPremiumCents } from "@/lib/buildBillingTest";
+import { MODIFIED_TIER_OPTIONS } from "@/lib/quotes/options";
 import {
   agentDeleteBuildReview,
   agentListBuildReviews,
@@ -53,7 +55,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: "A complete mailing address requires street, city, two-letter state, and ZIP." }, { status: 400 });
     }
 
-    await agentUpdateBuildReview(Number(id), patch);
+    const savesPremium = Object.prototype.hasOwnProperty.call(patch, "buildMonthlyPremiumCents");
+    if (savesPremium && patch.buildMonthlyPremiumCents !== "" &&
+        (typeof patch.buildMonthlyPremiumCents !== "number" || storedBuildPremiumCents(patch.buildMonthlyPremiumCents) === null)) {
+      return NextResponse.json({ ok: false, error: "Enter a valid Build monthly premium of at least $0.50." }, { status: 400 });
+    }
+
+    const savesTier = Object.prototype.hasOwnProperty.call(patch, "buildTier");
+    if (savesTier && patch.buildTier !== "" &&
+        !MODIFIED_TIER_OPTIONS.some((tier) => tier !== "Let system recommend" && tier === patch.buildTier)) {
+      return NextResponse.json({ ok: false, error: "Select a valid Build tier." }, { status: 400 });
+    }
+
+    const result = await agentUpdateBuildReview(Number(id), patch);
+    if (savesPremium && result.premiumSaved !== true) {
+      return NextResponse.json({ ok: false, error: "The Build premium was not confirmed by the record service." }, { status: 503 });
+    }
+
+    if (savesTier && result.tierSaved !== true) {
+      return NextResponse.json({ ok: false, error: "The Build tier was not confirmed by the record service." }, { status: 503 });
+    }
 
     return NextResponse.json({ ok: true, id, patch });
   } catch (err: any) {

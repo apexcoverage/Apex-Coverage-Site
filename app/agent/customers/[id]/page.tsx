@@ -5,8 +5,9 @@ import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { autoDraftPeriod } from "@/lib/autoDraftPayment";
-import { AUTO_DISCOUNT_OPTIONS } from "@/lib/quotes/options";
+import { AUTO_DISCOUNT_OPTIONS, MODIFIED_TIER_OPTIONS } from "@/lib/quotes/options";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
+import { buildPremiumCents, storedBuildPremiumCents } from "@/lib/buildBillingTest";
 import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
 import { BillingHistory, BillingNotice, BillingPanel, BillingStatus, BillingSummary, billingCancel, billingPrimary, billingSecondary } from "@/components/agent/BillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
@@ -76,11 +77,13 @@ type BuildReview = {
   installerInfo: string;
   documentation: string;
   tierInterest: string;
+  buildTier?: string;
   deductible: string;
   drivingHistory: string;
   claimHistory: string;
   discountNotes: string;
   autoInsuranceReview: string;
+  buildMonthlyPremiumCents?: string | number;
   consent: string;
   status?: string;
   agent?: string;
@@ -180,16 +183,141 @@ type BuildForm = {
   professionalInstallStatus: string;
   installerInfo: string;
   documentation: string;
-  tierInterest: string;
+  buildTier: string;
   deductible: string;
   drivingHistory: string;
   claimHistory: string;
   discountNotes: string;
-  autoInsuranceReview: string;
+  monthlyPremium: string;
 };
 
 const AUTO_STATUSES = ["Won", "Inactive", "Canceled", "Lost", "Do Not Contact"];
 const BUILD_STATUSES = ["Active", "Inactive", "Canceled", "Rejected", "Lost"];
+const BUILD_TIERS = MODIFIED_TIER_OPTIONS.filter((tier) => tier !== "Let system recommend");
+const BUILD_TIER_LABELS: Record<string, string> = { Street: "Street Tier", "Street Plus": "Street+ Tier", Apex: "Apex Build Tier" };
+const BUILD_OPTIONS: Record<string, [string, string][]> = {
+  "titleStatus": [
+    [
+      "clean",
+      "Clean title"
+    ],
+    [
+      "rebuilt",
+      "Rebuilt title"
+    ],
+    [
+      "salvage",
+      "Salvage title"
+    ],
+    [
+      "not-sure",
+      "Not sure"
+    ]
+  ],
+  "vehicleUse": [
+    [
+      "daily-driver",
+      "Daily driver"
+    ],
+    [
+      "weekend-car",
+      "Weekend car"
+    ],
+    [
+      "show-car",
+      "Show car / meets"
+    ],
+    [
+      "mixed-use",
+      "Mixed use"
+    ]
+  ],
+  "professionalInstallStatus": [
+    [
+      "shop-installed",
+      "Shop installed"
+    ],
+    [
+      "mixed-shop-diy",
+      "Mix of shop and DIY work"
+    ],
+    [
+      "diy",
+      "DIY installed"
+    ],
+    [
+      "not-sure",
+      "Not sure"
+    ]
+  ],
+  "deductible": [
+    [
+      "250",
+      "$250"
+    ],
+    [
+      "500",
+      "$500"
+    ],
+    [
+      "750",
+      "$750"
+    ],
+    [
+      "1000",
+      "$1,000"
+    ],
+    [
+      "1500",
+      "$1,500"
+    ],
+    [
+      "2000",
+      "$2,000"
+    ]
+  ],
+  "drivingHistory": [
+    [
+      "clean",
+      "Clean record"
+    ],
+    [
+      "minor",
+      "Minor violations"
+    ],
+    [
+      "accident",
+      "Recent accident or claim"
+    ],
+    [
+      "multiple",
+      "Multiple incidents"
+    ],
+    [
+      "prefer-discuss",
+      "Prefer to discuss"
+    ]
+  ],
+  "claimHistory": [
+    [
+      "none",
+      "No recent claims"
+    ],
+    [
+      "one",
+      "One recent claim"
+    ],
+    [
+      "multiple",
+      "Multiple recent claims"
+    ],
+    [
+      "not-sure",
+      "Not sure"
+    ]
+  ]
+};
+const BUILD_DOCUMENTS = ["Receipts", "Photos", "VIN", "Mileage at install", "Labor invoice", "Maintenance records", "Still gathering docs"];
 
 function contactKey(item: { email?: string; phone?: string; name?: string }) {
   const email = String(item.email || "").trim().toLowerCase();
@@ -492,6 +620,7 @@ function autoFormFromRecord(auto?: AutoLead): AutoForm {
 }
 
 function buildFormFromRecord(build?: BuildReview): BuildForm {
+  const cents = storedBuildPremiumCents(build?.buildMonthlyPremiumCents);
   return {
     status: build?.status || "Active",
     year: build?.year || "",
@@ -507,12 +636,12 @@ function buildFormFromRecord(build?: BuildReview): BuildForm {
     professionalInstallStatus: build?.professionalInstallStatus || "",
     installerInfo: build?.installerInfo || "",
     documentation: build?.documentation || "",
-    tierInterest: build?.tierInterest || "",
+    buildTier: build?.buildTier && BUILD_TIERS.includes(build.buildTier) ? build.buildTier : "",
     deductible: build?.deductible || "",
     drivingHistory: build?.drivingHistory || "",
     claimHistory: build?.claimHistory || "",
     discountNotes: build?.discountNotes || "",
-    autoInsuranceReview: build?.autoInsuranceReview || "",
+    monthlyPremium: cents === null ? "" : (cents / 100).toFixed(2),
   };
 }
 
@@ -844,11 +973,20 @@ export default function CustomerProfilePage() {
       alert("Enter a valid 17-character VIN for the covered build before saving.");
       return;
     }
+    const { monthlyPremium, buildTier, ...details } = buildForm;
+    const cents = monthlyPremium.trim() ? buildPremiumCents(monthlyPremium) : null;
+    if (monthlyPremium.trim() && cents === null) {
+      alert("Enter a valid Build monthly premium of at least $0.50.");
+      return;
+    }
+    const currentCents = storedBuildPremiumCents(profile?.primaryBuild?.buildMonthlyPremiumCents);
     setSaving(`build-${editingBuildId}`);
 
     try {
       await updateBuild(editingBuildId, {
-        ...buildForm,
+        ...details,
+        ...(cents === currentCents ? {} : { buildMonthlyPremiumCents: cents ?? "" }),
+        ...(buildTier === (profile?.primaryBuild?.buildTier || "") ? {} : { buildTier }),
         status: buildForm.status === profile?.primaryBuild?.status ? undefined : buildForm.status,
         activityNote: "Build coverage details updated",
       });
@@ -1687,7 +1825,7 @@ export default function CustomerProfilePage() {
             )}
           </section>
 
-          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={paidAutoPeriod} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
+          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={paidAutoPeriod} />}
 
           <section className="card">
             <div className="card-header card-header-with-actions">
@@ -1716,16 +1854,23 @@ export default function CustomerProfilePage() {
                   <Input label="VIN" value={buildForm.vin} onChange={(value) => setBuildForm((prev) => ({ ...prev, vin: value }))} />
                   <Input label="Current Mileage" value={buildForm.mileage} onChange={(value) => setBuildForm((prev) => ({ ...prev, mileage: value }))} />
                   <Input label="Annual Mileage" value={buildForm.annualMileage} onChange={(value) => setBuildForm((prev) => ({ ...prev, annualMileage: value }))} />
-                  <Input label="Title Status" value={buildForm.titleStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, titleStatus: value }))} />
-                  <Input label="Vehicle Use" value={buildForm.vehicleUse} onChange={(value) => setBuildForm((prev) => ({ ...prev, vehicleUse: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.titleStatus} label="Title Status" value={buildForm.titleStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, titleStatus: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.vehicleUse} label="Vehicle Use" value={buildForm.vehicleUse} onChange={(value) => setBuildForm((prev) => ({ ...prev, vehicleUse: value }))} />
                   <Input label="Parts Value" value={buildForm.partsValue} onChange={(value) => setBuildForm((prev) => ({ ...prev, partsValue: value }))} />
-                  <Input label="Install Status" value={buildForm.professionalInstallStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, professionalInstallStatus: value }))} />
-                  <Input label="Documentation" value={buildForm.documentation} onChange={(value) => setBuildForm((prev) => ({ ...prev, documentation: value }))} />
-                  <Input label="Tier Interest" value={buildForm.tierInterest} onChange={(value) => setBuildForm((prev) => ({ ...prev, tierInterest: value }))} />
-                  <Input label="Deductible" value={buildForm.deductible} onChange={(value) => setBuildForm((prev) => ({ ...prev, deductible: value }))} />
-                  <Input label="Driving History" value={buildForm.drivingHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, drivingHistory: value }))} />
-                  <Input label="Claim History" value={buildForm.claimHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, claimHistory: value }))} />
-                  <Input label="Auto Review Requested" value={buildForm.autoInsuranceReview} onChange={(value) => setBuildForm((prev) => ({ ...prev, autoInsuranceReview: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.professionalInstallStatus} label="Install Status" value={buildForm.professionalInstallStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, professionalInstallStatus: value }))} />
+                  <BuildDocuments value={buildForm.documentation} onChange={(value) => setBuildForm((prev) => ({ ...prev, documentation: value }))} />
+                  <label className="field">
+                    <span>Build Tier</span>
+                    <select value={buildForm.buildTier} onChange={(event) => setBuildForm((prev) => ({ ...prev, buildTier: event.target.value }))}>
+                      <option value="">Not set</option>
+                      {BUILD_TIERS.map((tier) => <option key={tier} value={tier}>{BUILD_TIER_LABELS[tier]}</option>)}
+                    </select>
+                  </label>
+                  <BuildSelect options={BUILD_OPTIONS.deductible} label="Deductible" value={buildForm.deductible} onChange={(value) => setBuildForm((prev) => ({ ...prev, deductible: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.drivingHistory} label="Driving History" value={buildForm.drivingHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, drivingHistory: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.claimHistory} label="Claim History" value={buildForm.claimHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, claimHistory: value }))} />
+                  <Input label="Build Monthly Premium" inputMode="decimal" value={buildForm.monthlyPremium} onChange={(value) => setBuildForm((prev) => ({ ...prev, monthlyPremium: value }))} />
+                  <p className="help">Saving this amount does not charge the customer or change an existing subscription.</p>
                   <Textarea label="Parts List" value={buildForm.partsList} onChange={(value) => setBuildForm((prev) => ({ ...prev, partsList: value }))} />
                   <Textarea label="Installer Info" value={buildForm.installerInfo} onChange={(value) => setBuildForm((prev) => ({ ...prev, installerInfo: value }))} />
                   <Textarea label="Discount Notes" value={buildForm.discountNotes} onChange={(value) => setBuildForm((prev) => ({ ...prev, discountNotes: value }))} />
@@ -1753,11 +1898,11 @@ export default function CustomerProfilePage() {
                     ["Parts Value", primaryBuild.partsValue || "-"],
                     ["Install Status", primaryBuild.professionalInstallStatus || "-"],
                     ["Documentation", primaryBuild.documentation || "-"],
-                    ["Tier Interest", primaryBuild.tierInterest || "-"],
+                    ["Build Tier", BUILD_TIER_LABELS[buildFormFromRecord(primaryBuild).buildTier] || "Not set"],
                     ["Deductible", primaryBuild.deductible || "-"],
                     ["Driving History", primaryBuild.drivingHistory || "-"],
                     ["Claim History", primaryBuild.claimHistory || "-"],
-                    ["Auto Review Requested", primaryBuild.autoInsuranceReview || "-"],
+                    ["Monthly Premium", formatCurrency(buildFormFromRecord(primaryBuild).monthlyPremium)],
                     ["Parts List", primaryBuild.partsList || "-"],
                     ["Installer Info", primaryBuild.installerInfo || "-"],
                     ["Discount Notes", primaryBuild.discountNotes || "-"],
@@ -1836,7 +1981,7 @@ export default function CustomerProfilePage() {
                 </details>
               </BillingPanel>
             )}
-            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} />}
+            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} savedPremiumCents={storedBuildPremiumCents(primaryBuild.buildMonthlyPremiumCents)} />}
           </section>
 
           <section className="card" id="profile-activity">
@@ -2291,18 +2436,57 @@ function Input({
   onChange,
   type = "text",
   placeholder,
+  inputMode,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
   placeholder?: string;
+  inputMode?: "decimal";
 }) {
   return (
     <label className="field">
       <span>{label}</span>
-      <input type={type} placeholder={placeholder} value={value || ""} onChange={(event) => onChange(event.target.value)} />
+      <input type={type} inputMode={inputMode} placeholder={placeholder} value={value || ""} onChange={(event) => onChange(event.target.value)} />
     </label>
+  );
+}
+
+function BuildSelect({ label, value, options, onChange }: {
+  label: string; value: string; options: [string, string][]; onChange: (value: string) => void;
+}) {
+  const known = options.find(([key, text]) => value === key || value.trim().toLowerCase() === text.toLowerCase());
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <select value={known?.[0] || value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">Not set</option>
+        {value && !known && <option value={value}>Saved: {value}</option>}
+        {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function BuildDocuments({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const selected = value.split(",").map((part) => part.trim()).filter(Boolean);
+  const legacy = selected.filter((item) => !BUILD_DOCUMENTS.includes(item));
+  return (
+    <details className="field">
+      <summary className="cursor-pointer">Documentation: {selected.length ? `${selected.length} selected` : "Not set"}</summary>
+      <div className="mt-2 grid gap-2">
+        {[...BUILD_DOCUMENTS, ...new Set(legacy)].map((item) => (
+          <label key={item} className="flex items-center gap-2">
+            <input type="checkbox" checked={selected.includes(item)} onChange={(event) => {
+              const next = event.target.checked ? [...selected, item] : selected.filter((entry) => entry !== item);
+              onChange(next.join(", "));
+            }} />
+            {BUILD_DOCUMENTS.includes(item) ? item : `Saved: ${item}`}
+          </label>
+        ))}
+      </div>
+    </details>
   );
 }
 

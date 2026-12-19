@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { buildPremiumCents } from "@/lib/buildBillingTest";
 import { BillingHistory, BillingNotice, BillingPanel, BillingStatus, BillingSummary, billingCancel, billingPrimary, billingSecondary } from "./BillingPanel";
 
 type BuildPaymentInvoice = { id: string; amountPaid: number; currency: string; status: string | null; created: number };
@@ -18,15 +17,14 @@ const money = (cents: number, currency = "usd") =>
   new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString("en-US");
 
-export function BuildBillingPanel({ id, name, email, vin }: {
-  id: number; name?: string; email?: string; vin?: string;
+export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
+  id: number; name?: string; email?: string; vin?: string; savedPremiumCents: number | null;
 }) {
   const [state, setState] = useState<BuildBillingState>();
-  const [premium, setPremium] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | null>(null);
-  const cents = buildPremiumCents(premium);
+  const cents = state?.premiumCents ?? null;
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setBusy("read");
@@ -37,7 +35,6 @@ export function BuildBillingPanel({ id, name, email, vin }: {
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be loaded.");
       if (!signal?.aborted) {
         setState(data);
-        setPremium(data.premiumCents == null ? "" : (data.premiumCents / 100).toFixed(2));
       }
     } catch (cause) {
       if (!signal?.aborted) {
@@ -53,7 +50,7 @@ export function BuildBillingPanel({ id, name, email, vin }: {
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [load, savedPremiumCents]);
 
   async function run(action: "checkout" | "cancel") {
     if (busy) return;
@@ -72,7 +69,7 @@ export function BuildBillingPanel({ id, name, email, vin }: {
       const res = await fetch("/api/agent/build-billing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { premium } : {}) }),
+        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { expectedPremiumCents: cents } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be updated.");
@@ -118,10 +115,6 @@ export function BuildBillingPanel({ id, name, email, vin }: {
           <form onSubmit={submit} aria-labelledby="build-monthly-billing" className="space-y-2.5">
             <h4 id="build-monthly-billing" className="font-semibold">Monthly billing</h4>
             <div className="flex flex-wrap items-end gap-2.5">
-              <label className="flex flex-col gap-1 text-xs font-semibold">
-                Build monthly premium (USD)
-                <input inputMode="decimal" value={premium} onChange={(event) => setPremium(event.target.value)} className="apex-agent-input w-40 max-w-full px-3 py-2 text-sm" disabled={busy !== null} />
-              </label>
               <button type="submit" className={billingPrimary} disabled={busy !== null || !cents || !email || !vin} aria-describedby="build-checkout-detail">
                 {busy === "checkout" ? "Opening checkout..." : "Start Build monthly billing"}
               </button>
@@ -129,7 +122,7 @@ export function BuildBillingPanel({ id, name, email, vin }: {
             <p id="build-checkout-detail" className="text-slate-600">
               {!email || !vin ? "Save the customer email and Build VIN before billing."
                 : cents ? `Charge today: ${money(cents)} at checkout, then ${money(cents)} per month.`
-                  : "Enter the monthly premium to see the first charge."}
+                  : "Save the monthly premium in Build Coverage to see the first charge."}
             </p>
           </form>
         )}
