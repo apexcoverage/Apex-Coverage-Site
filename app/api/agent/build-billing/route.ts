@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { agentBuildBillingLive, agentBuildBillingTest, agentListLeads, agentLiveBillingRecords } from "@/lib/agentAppsScript";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
-import { buildBillingEmail, buildBillingTestEnabled, buildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
+import { assertNoAmbiguousBuildTestSubscription, buildOneTimeTestEnabled, readBuildOneTimeTestHistory, startBuildOneTimeTestCheckout, verifiedBuildOneTimeRecords } from "@/lib/buildOneTimeTest";
+import { buildBillingEmail, buildBillingTestEnabled, buildPremiumCents, storedBuildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
 import { BuildBillingError, findBuildSubscriptions, getSharedBillingTestCustomer, readBuildInvoiceHistory, readBuildTestBilling, startBuildTestCheckout } from "@/lib/buildStripeBilling";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import { checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
@@ -39,10 +40,10 @@ function failed(reason: unknown) {
 export async function GET(request: Request) {
   const denied = await requireEmployeeApi(request);
   if (denied) return denied;
-  const live = liveBuildBillingEnabled();
-  if (!live && !buildBillingTestEnabled()) return json({ ok: false, error: "Build billing is disabled." }, 404);
   const id = idOf(new URL(request.url).searchParams.get("buildId"));
   if (!id) return json({ ok: false, error: "Select a valid Build record." }, 400);
+  const live = liveBuildBillingEnabled();
+  if (!live && !buildBillingTestEnabled()) return json({ ok: false, error: "Build billing is disabled." }, 404);
 
   try {
     const record = await buildRecord(id, live);
@@ -53,18 +54,38 @@ export async function GET(request: Request) {
       needsReview = selected.needsReview;
       if (selected.legacy && selected.current) {
         return json({ ok: true, ...await readBuildInvoiceHistory(stripe, [selected.current]), live: true,
-          canStart: false, canCancel: false, legacy: selected.combined ? "combined" : "build",
+          canStart: false, canCancel: false, canOneTime: false, legacy: selected.combined ? "combined" : "build",
           premiumCents: selected.current.items.data.length === 1 ? selected.current.items.data[0]?.price.unit_amount : null });
       }
     }
     const state = record.key && record.customerId
       ? await readBuildTestBilling(stripe, record.customerId, record.key, live)
       : { status: null, pendingCancel: false, nextBillingAt: null, subscriptionPremiumCents: null, canStart: true, canCancel: false, invoices: [] };
+    let canOneTime = false;
+    let oneTimeReason = "One-time Build checkout is available only in the dedicated Stripe test environment.";
+    let oneTimePayments: Awaited<ReturnType<typeof readBuildOneTimeTestHistory>> = [];
+    if (!live && buildOneTimeTestEnabled()) {
+      try {
+        verifiedBuildOneTimeRecords(await agentLiveBillingRecords(), id, record.email, record.vin);
+        canOneTime = true;
+        oneTimeReason = "";
+      } catch (error) {
+        oneTimeReason = error instanceof BuildBillingError ? error.message : "The separate Build record could not be verified.";
+      }
+      if (record.customerId && record.key) {
+        try {
+          oneTimePayments = await readBuildOneTimeTestHistory(stripe, record.customerId, record.key, id);
+        } catch {
+          canOneTime = false;
+          oneTimeReason = "The one-time payment history could not be verified. Refresh before opening checkout.";
+        }
+      }
+    }
     return json({
-      ok: true, ...state, live,
+      ok: true, ...state, live, canOneTime, oneTimeReason, oneTimePayments,
       canStart: state.canStart && !needsReview && isCoverageCustomer("build", record),
       needsReview,
-      premiumCents: state.subscriptionPremiumCents ?? (Number(record.premiumCents) || null),
+      premiumCents: state.canStart ? storedBuildPremiumCents(record.premiumCents) : state.subscriptionPremiumCents,
     });
   } catch (reason) {
     return failed(reason);
@@ -84,8 +105,15 @@ export async function POST(request: Request) {
   }
   const body = await request.json().catch(() => null);
   const id = idOf(body?.buildId);
-  if (!id || !["checkout", "cancel"].includes(body?.action)) {
+  if (!id || !["checkout", "cancel", "one_time"].includes(body?.action)) {
     return json({ ok: false, error: "Select a valid Build record and action." }, 400);
+  }
+  const oneTime = body.action === "one_time";
+  if (oneTime && (live || !buildOneTimeTestEnabled())) {
+    return json({ ok: false, error: "One-time Build checkout is available only in the dedicated Stripe test environment." }, 403);
+  }
+  if (oneTime && (typeof body.amountCents !== "number" || storedBuildPremiumCents(body.amountCents) === null)) {
+    return json({ ok: false, error: "Enter a valid one-time Build amount of at least $0.50." }, 400);
   }
 
   try {
@@ -95,6 +123,19 @@ export async function POST(request: Request) {
     const vin = typeof body.vin === "string" ? body.vin.trim().toUpperCase() : "";
     if (!email || !vin || record.email !== email || record.vin !== vin) {
       return json({ ok: false, error: "Reload the profile and verify the Build record email and VIN." }, 409);
+    }
+    if (oneTime) {
+      const scope = verifiedBuildOneTimeRecords(await agentLiveBillingRecords(), id, email, vin);
+      const linkedIds = [record.customerId, ...scope.autos.map((auto) => String(auto.stripeCustomerId || "").trim())];
+      const customer = await getSharedBillingTestCustomer(stripe, email, linkedIds);
+      await assertNoAmbiguousBuildTestSubscription(stripe, customer.id, record.key, scope.autos[0]?.id);
+      const reserved = await buildRecord(id, false, { mode: "reserve", email, vin });
+      await buildRecord(id, false, { mode: "bind", email, vin, key: reserved.key, customerId: customer.id });
+      const testUrl = await startBuildOneTimeTestCheckout(stripe, {
+        key: reserved.key, id, customer: customer.id, cents: body.amountCents,
+        origin: new URL(request.url).origin, autoId: scope.autos[0]?.id,
+      });
+      return json({ ok: true, url: testUrl });
     }
     const liveState = live ? await livePlanState(stripe, await agentLiveBillingRecords(), "build", id) : undefined;
     if (liveState?.legacy) throw new BuildBillingError("This Build plan is already on the customer's existing subscription. No changes were made.");
@@ -112,8 +153,12 @@ export async function POST(request: Request) {
       return json({ ok: true });
     }
 
-    const cents = buildPremiumCents(body.premium);
-    if (!cents) return json({ ok: false, error: "Enter a valid Build monthly premium of at least $0.50." }, 400);
+    const savedCents = storedBuildPremiumCents(record.premiumCents);
+    // Keep the existing explicit-amount checkout available for records without a saved premium.
+    const cents = savedCents ?? buildPremiumCents(body.premium);
+    if (cents === null || (savedCents !== null && body.expectedPremiumCents !== savedCents)) {
+      return json({ ok: false, error: "Enter a valid monthly premium or refresh the saved premium. No payment was started." }, 409);
+    }
     if (!isCoverageCustomer("build", record)) return json({ ok: false, error: "Activate the Build plan before starting checkout." }, 409);
     let customerId: string;
     if (liveState) {
@@ -136,7 +181,7 @@ export async function POST(request: Request) {
       key: reserved.key, customer: customerId, cents, origin: new URL(request.url).origin, live,
       customerPath: "/agent/customers/build-" + id,
     });
-    await buildRecord(id, live, { ...binding, premiumCents: cents });
+    if (savedCents === null) await buildRecord(id, live, { ...binding, premiumCents: cents });
     return json({ ok: true, url });
   } catch (reason) {
     return failed(reason);

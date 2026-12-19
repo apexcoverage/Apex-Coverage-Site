@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { buildPremiumCents } from "@/lib/buildBillingTest";
+import { BillingHistory, BillingNotice, BillingPanel, BillingStatus, BillingSummary, billingCancel, billingPrimary, billingSecondary } from "./BillingPanel";
 
 type BuildPaymentInvoice = { id: string; amountPaid: number; currency: string; status: string | null; created: number };
 type BuildBillingState = {
@@ -11,23 +12,22 @@ type BuildBillingState = {
   premiumCents: number | null; status: string | null; pendingCancel: boolean;
   nextBillingAt: number | null; canStart: boolean; canCancel: boolean;
   invoices: BuildPaymentInvoice[];
+  canOneTime?: boolean; oneTimeReason?: string;
+  oneTimePayments?: Array<{ id: string; amountPaid: number; currency: string; paidAt: number; invoiceUrl: string | null }>;
 };
 
 const money = (cents: number, currency = "usd") =>
   new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
-const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString();
-const actionClass = "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50";
-const checkoutClass = "rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50";
+const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString("en-US");
 
-export function BuildBillingPanel({ id, name, email, vin }: {
-  id: number; name?: string; email?: string; vin?: string;
+export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
+  id: number; name?: string; email?: string; vin?: string; savedPremiumCents: number | null;
 }) {
   const [state, setState] = useState<BuildBillingState>();
-  const [premium, setPremium] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | null>(null);
-  const cents = buildPremiumCents(premium);
+  const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | "one_time" | null>(null);
+  const cents = state?.premiumCents ?? null;
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setBusy("read");
@@ -38,7 +38,6 @@ export function BuildBillingPanel({ id, name, email, vin }: {
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be loaded.");
       if (!signal?.aborted) {
         setState(data);
-        setPremium(data.premiumCents == null ? "" : (data.premiumCents / 100).toFixed(2));
       }
     } catch (cause) {
       if (!signal?.aborted) {
@@ -54,16 +53,41 @@ export function BuildBillingPanel({ id, name, email, vin }: {
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [load, savedPremiumCents]);
 
-  async function run(action: "checkout" | "cancel") {
+  async function run(action: "checkout" | "cancel" | "one_time") {
     if (busy) return;
-    if (action === "checkout" && (!state?.canStart || !cents)) return;
+    if (action === "checkout" && (!state?.canStart || state.legacy || !email || !vin)) return;
     if (action === "cancel" && !state?.canCancel) return;
+    if (action === "one_time" && (!state?.canOneTime || state.live || state.legacy || !email || !vin)) return;
     const subject = name || "This customer";
-    const message = action === "checkout" && cents
-      ? `${subject}: ${money(cents)} at Build checkout, then ${money(cents)} every month. This does not change Auto billing. ${state?.live ? "Open LIVE checkout? Completing it will charge the customer." : "Open Stripe test checkout?"}`
-      : "End the Build subscription at the end of its current billing period? This does not cancel Auto.";
+    let amountCents: number | undefined;
+    let checkoutCents = cents;
+    let premium: string | undefined;
+    if (action === "checkout" && checkoutCents === null) {
+      const entered = window.prompt("Enter the Build monthly premium in dollars");
+      if (entered === null) return;
+      checkoutCents = buildPremiumCents(entered);
+      if (checkoutCents === null) {
+        setError("Enter a valid Build monthly premium of at least $0.50.");
+        return;
+      }
+      premium = entered;
+    }
+    if (action === "one_time") {
+      const entered = window.prompt("Enter the one-time Build charge amount in dollars (example: 75 or 125.50)");
+      if (entered === null) return;
+      amountCents = buildPremiumCents(entered) ?? undefined;
+      if (amountCents === undefined) {
+        setError("Enter a valid one-time Build amount of at least $0.50, with at most two decimal places.");
+        return;
+      }
+    }
+    const message = action === "checkout" && checkoutCents
+      ? `${subject}: ${money(checkoutCents)} at Build checkout, then ${money(checkoutCents)} every month. This does not change Auto billing. ${state?.live ? "Open LIVE checkout? Completing it will charge the customer." : "Open Stripe test checkout?"}`
+      : action === "one_time" && amountCents !== undefined
+        ? `${subject}: Open Stripe test checkout for a one-time Build payment of ${money(amountCents)}? This does not start or change monthly billing or touch Auto.`
+        : "End the Build subscription at the end of its current billing period? This does not cancel Auto.";
     if (!window.confirm(message)) return;
 
     setError("");
@@ -73,11 +97,11 @@ export function BuildBillingPanel({ id, name, email, vin }: {
       const res = await fetch("/api/agent/build-billing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { premium } : {}) }),
+        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { expectedPremiumCents: cents, premium } : {}), ...(action === "one_time" ? { amountCents } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be updated.");
-      if (action === "checkout" && data.url) {
+      if ((action === "checkout" || action === "one_time") && data.url) {
         window.location.assign(data.url);
       } else if (action === "cancel") {
         await load();
@@ -90,57 +114,86 @@ export function BuildBillingPanel({ id, name, email, vin }: {
     }
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void run("checkout");
-  }
-
-  return <section aria-labelledby="build-billing-title" className="space-y-3 border-t border-slate-200 px-5 py-4 text-sm">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 id="build-billing-title" className="font-semibold">{state?.legacy === "combined" ? "Combined Auto & Build Billing" : "Build Protection Billing"}</h3>
-        {state && !state.live && <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-900">Stripe test mode</span>}
+  const combined = state?.legacy === "combined";
+  const monthlyDetail = combined ? "Keep using the existing combined subscription."
+    : state?.legacy === "build" ? "Keep using the existing Build subscription."
+      : !state ? (error ? "Build billing must be available before taking a payment." : "Waiting for Build billing status.")
+          : !state.canStart ? (state.needsReview ? "Verify the existing Stripe billing before taking a payment."
+            : state.pendingCancel ? "Build billing ends at the close of the current period."
+              : state.status ? "This Build plan already has monthly billing set up." : "Activate the Build plan before starting monthly billing.")
+            : !email || !vin ? "Save the customer email and Build VIN before billing."
+              : cents ? `Charge today: ${money(cents)} at checkout, then ${money(cents)} per month.`
+                : "Save the monthly premium in Build Coverage or enter it at checkout.";
+  return (
+    <BillingPanel
+      id="build-billing-title"
+      title={combined ? "Combined Auto & Build billing" : "Build Protection billing"}
+      testMode={state?.live === false}
+      actions={<button type="button" className={billingSecondary} onClick={() => void load()} disabled={busy !== null}>{busy === "read" ? "Refreshing..." : "Refresh billing"}</button>}
+    >
+      {busy === "read" && !state && <p role="status" className="text-slate-600">Checking Build billing in Stripe...</p>}
+      {error && <BillingNotice tone="error">{error}</BillingNotice>}
+      {notice && <BillingNotice tone="success">{notice}</BillingNotice>}
+      {state && <>
+        {state.legacy && <BillingNotice>{combined
+          ? "This customer already pays for Auto and Build together. The amount and renewal schedule stay the same. Do not start a second payment for either plan."
+          : "This plan is already billed through the customer's existing subscription. No new payment is needed."}</BillingNotice>}
+        <BillingSummary rows={[
+          ["Status", <BillingStatus status={state.pendingCancel ? "Ends at period close" : state.status || (state.needsReview ? "Needs review" : undefined)} />],
+          [combined ? "Combined monthly payment" : "Monthly premium", state.premiumCents == null ? "Not set" : money(state.premiumCents)],
+          ["Billing period ends", state.nextBillingAt && !state.canStart ? date(state.nextBillingAt) : "Not available"],
+        ]} />
+      </>}
+      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <h4 className="font-semibold">Monthly billing</h4>
+            <button type="button" className={billingPrimary} onClick={() => void run("checkout")}
+              disabled={busy !== null || !state?.canStart || !!state.legacy || !email || !vin}
+              aria-describedby="build-checkout-detail">
+              {busy === "checkout" ? "Opening checkout..." : "Start Build monthly billing"}
+            </button>
+            <p id="build-checkout-detail" className="text-slate-600">{monthlyDetail}</p>
+          </div>
+          <div className="space-y-2 sm:border-l sm:border-slate-200 sm:pl-4">
+            <h4 className="font-semibold">One-time payment</h4>
+            <button type="button" className={billingSecondary} onClick={() => void run("one_time")}
+              disabled={busy !== null || !state?.canOneTime || state.live || !!state.legacy || !email || !vin}
+              aria-describedby="build-one-time-detail">
+              {busy === "one_time" ? "Opening test checkout..." : "One-time Build charge"}
+            </button>
+            <p id="build-one-time-detail" className="text-slate-600">
+              {combined ? "Separate charges are not available for this combined subscription."
+                : state?.canOneTime ? "Enter a separate amount for Build. This does not start or change monthly billing."
+                  : state?.oneTimeReason || "One-time Build checkout is available only in the dedicated Stripe test environment."}
+            </p>
+          </div>
       </div>
-      <button type="button" className={actionClass} onClick={() => void load()} disabled={busy !== null}>Refresh Build billing</button>
-    </div>
-    {busy === "read" && !state && <p role="status">Loading Build billing...</p>}
-    {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-red-900">{error}</p>}
-    {notice && <p role="status" className="text-emerald-800">{notice}</p>}
-    {state && <>
-      {state.legacy && <p className="text-slate-600">{state.legacy === "combined"
-        ? "One existing subscription covers both plans. The payment and renewal schedule have not changed."
-        : "This Build plan is already on the customer's existing subscription. No new payment is needed here."}</p>}
-      <dl className="flex flex-wrap gap-x-8 gap-y-2">
-        <div><dt className="text-xs text-slate-600">Status</dt><dd className="capitalize">{state.pendingCancel ? "Ends at period close" : (state.status || "Not started").replaceAll("_", " ")}</dd></div>
-        <div><dt className="text-xs text-slate-600">Monthly premium</dt><dd>{state.premiumCents == null ? "Not set" : money(state.premiumCents)}</dd></div>
-        {state.nextBillingAt && state.canStart === false && <div><dt className="text-xs text-slate-600">{state.pendingCancel ? "Period ends" : "Current period ends"}</dt><dd>{date(state.nextBillingAt)}</dd></div>}
-      </dl>
-      {state.canStart && <form onSubmit={submit} className="space-y-2">
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex flex-col gap-1 text-xs font-semibold">
-            Build monthly premium (USD)
-            <input inputMode="decimal" value={premium} onChange={(event) => setPremium(event.target.value)} className="w-40 rounded border border-slate-300 bg-white px-3 py-2 text-sm" disabled={busy !== null}/>
-          </label>
-          <button type="submit" className={checkoutClass} disabled={busy !== null || !cents || !email || !vin}>
-            {busy === "checkout" ? "Opening..." : "Collect First Payment & Start Build Billing"}
-          </button>
-        </div>
-        {(!email || !vin) ? <p className="text-slate-600">Save the customer email and Build VIN before billing.</p>
-          : cents && <p className="text-slate-600">{money(cents)} at checkout, then {money(cents)} each month.</p>}
-      </form>}
-      {!state.canStart && !state.status && <p className="text-slate-600">{state.needsReview ? "This older Build record has no verified Stripe customer. Check its existing billing before taking payment." : "Activate the Build plan before starting its billing."}</p>}
-      {state.canCancel && <button type="button" className={actionClass} onClick={() => void run("cancel")} disabled={busy !== null}>Cancel Build at Period End</button>}
-      {state.invoices.length > 0 && <div className="overflow-x-auto">
-        <table className="w-full min-w-72 text-left">
-          <caption className="py-2 text-left font-semibold">{state.legacy === "combined" ? "Recent combined invoices" : "Recent Build invoices"}</caption>
-          <thead className="border-b border-slate-200 text-xs text-slate-600"><tr>
-            <th scope="col" className="py-1">Date</th><th scope="col">Paid</th><th scope="col">Status</th>
-          </tr></thead>
-          <tbody>{state.invoices.map((invoice) => <tr key={invoice.id} className="border-b border-slate-200">
-            <td className="py-1">{date(invoice.created)}</td><td>{money(invoice.amountPaid, invoice.currency)}</td><td className="capitalize">{invoice.status || "Pending"}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-    </>}
-  </section>;
+      {state && <>
+        {state.canCancel && (
+          <div className="border-t border-slate-200 pt-3">
+            <button type="button" className={billingCancel} onClick={() => void run("cancel")} disabled={busy !== null}>{busy === "cancel" ? "Scheduling cancellation..." : "Cancel Build at period end"}</button>
+          </div>
+        )}
+        <BillingHistory
+          title={combined ? "Combined payment history" : "Build payment history"}
+          headers={["Date", "Amount paid", "Status"]}
+          rows={state.invoices.map((invoice) => ({
+            id: invoice.id,
+            cells: [date(invoice.created), money(invoice.amountPaid, invoice.currency), <BillingStatus status={invoice.status || "Pending"} />],
+          }))}
+          empty="No invoices have been recorded yet."
+        />
+        {(state.canOneTime || !!state.oneTimePayments?.length) && <BillingHistory
+          title="One-time Build payment history"
+          headers={["Paid on", "Amount paid", "Status", "Invoice"]}
+          rows={(state.oneTimePayments || []).map((payment) => ({
+            id: payment.id,
+            cells: [date(payment.paidAt), money(payment.amountPaid, payment.currency), <BillingStatus status="Paid" />,
+              payment.invoiceUrl ? <a className="underline" href={payment.invoiceUrl} target="_blank" rel="noreferrer">Open invoice</a> : "Not available"],
+          }))}
+          empty="No one-time Build payments have been recorded."
+        />}
+      </>}
+    </BillingPanel>
+  );
 }

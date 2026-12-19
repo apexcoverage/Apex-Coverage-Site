@@ -31,7 +31,7 @@ const sharingExamples = [
 ];
 
 const smsTerms = [
-  "The messaging program consists of general customer care messaging to answer questions and provide support to customers. Messages will be sent from (844) 398-2739.",
+  "The messaging program consists of general customer care messaging to answer questions and provide support to customers. Messages will be sent from 844-398-2739.",
   "You can cancel the SMS service at any time. Just text STOP to the phone number from which you received messages. After you send the SMS message STOP to us, we will send you an SMS message to confirm that you have been unsubscribed. After this, you will no longer receive SMS messages from us. If you want to join again, just sign up as you did the first time and we will start sending SMS messages to you again.",
   "If you are experiencing issues with the messaging program you can reply with the keyword HELP for more assistance, or you can get help directly at admin@driveapexcoverage.com.",
   "Carriers are not liable for delayed or undelivered messages.",

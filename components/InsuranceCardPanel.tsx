@@ -19,13 +19,9 @@ function displayDate(value?: string) {
 export function InsuranceCardPanel({
   policy: savedPolicy,
   paidPeriod,
-  onEdit,
-  onEditContact,
 }: {
   policy: InsuranceCardPolicy;
   paidPeriod?: { effectiveDate: string; expirationDate: string } | null;
-  onEdit: () => void;
-  onEditContact: () => void;
 }) {
   const effectiveDate = paidPeriod?.effectiveDate;
   const expirationDate = paidPeriod?.expirationDate;
@@ -83,10 +79,6 @@ export function InsuranceCardPanel({
         <div>
           <h2>Internal Auto Card Drafts</h2>
           <p className="subtitle">Review one draft for each vehicle. These are not proof of insurance.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-secondary" onClick={onEditContact}>Edit Mailing Address</button>
-          <button type="button" className="btn-secondary" onClick={onEdit}>Edit Policy &amp; Vehicles</button>
         </div>
       </div>
       <div className="card-body">

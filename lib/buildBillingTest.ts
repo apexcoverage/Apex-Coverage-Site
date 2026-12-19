@@ -29,6 +29,12 @@ export function buildPremiumCents(value: unknown): number | null {
   return cents >= 50 && cents <= 99_999_999 ? cents : null;
 }
 
+export function storedBuildPremiumCents(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d{1,8}$/.test(value))) return null;
+  const cents = Number(value);
+  return Number.isSafeInteger(cents) && cents >= 50 && cents <= 99_999_999 ? cents : null;
+}
+
 export function billingStripeId(value: unknown): string {
   return typeof value === "string" ? value : value && typeof value === "object" && "id" in value && typeof value.id === "string" ? value.id : "";
 }
