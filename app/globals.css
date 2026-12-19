@@ -236,7 +236,7 @@ body { background: #fff; }
 
 /* Match existing action buttons and button-like links, not text links or navigation toggles. */
 :is(
-  button:is(.btn-primary, .btn-secondary, .btn-outline,
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
     .apex-agent-button-primary, .apex-agent-button-secondary,
     [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
   a:is(.btn-primary, .btn-secondary, .btn-outline,
@@ -250,7 +250,7 @@ body { background: #fff; }
 
 @media (hover: hover) {
   :is(
-  button:is(.btn-primary, .btn-secondary, .btn-outline,
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
     .apex-agent-button-primary, .apex-agent-button-secondary,
     [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
   a:is(.btn-primary, .btn-secondary, .btn-outline,
@@ -263,7 +263,7 @@ body { background: #fff; }
 }
 
 :is(
-  button:is(.btn-primary, .btn-secondary, .btn-outline,
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
     .apex-agent-button-primary, .apex-agent-button-secondary,
     [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
   a:is(.btn-primary, .btn-secondary, .btn-outline,
@@ -275,7 +275,7 @@ body { background: #fff; }
 }
 
 :is(
-  button:is(.btn-primary, .btn-secondary, .btn-outline,
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
     .apex-agent-button-primary, .apex-agent-button-secondary,
     [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
   a:is(.btn-primary, .btn-secondary, .btn-outline,
@@ -287,7 +287,7 @@ body { background: #fff; }
 }
 
 :is(
-  button:is(.btn-primary, .btn-secondary, .btn-outline,
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
     .apex-agent-button-primary, .apex-agent-button-secondary,
     [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
   a:is(.btn-primary, .btn-secondary, .btn-outline,
@@ -301,7 +301,7 @@ body { background: #fff; }
 
 @media (prefers-reduced-motion: reduce) {
   :is(
-  button:is(.btn-primary, .btn-secondary, .btn-outline,
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
     .apex-agent-button-primary, .apex-agent-button-secondary,
     [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
   a:is(.btn-primary, .btn-secondary, .btn-outline,
