@@ -8,6 +8,7 @@ import { autoDraftPeriod } from "@/lib/autoDraftPayment";
 import { AUTO_DISCOUNT_OPTIONS } from "@/lib/quotes/options";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
 import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
+import { BillingHistory, BillingNotice, BillingPanel, BillingStatus, BillingSummary, billingCancel, billingPrimary, billingSecondary } from "@/components/agent/BillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
 
 type AutoLead = {
@@ -114,7 +115,6 @@ type UiPaymentRow = {
   amount: string;
   method: string;
   status: string;
-  statusClass: string;
   receiptUrl: string;
   eventType: string;
 };
@@ -381,34 +381,6 @@ function formatPaymentAmount(value?: string, currency?: string) {
   }).format(amount);
 }
 
-function getBillingStatusMeta(status?: string) {
-  const normalized = String(status || "").trim().toLowerCase();
-
-  if (["active", "paid", "trialing", "succeeded"].includes(normalized)) {
-    return { label: normalized || "active", className: "status-pill status-active" };
-  }
-
-  if (
-    [
-      "initiated",
-      "incomplete",
-      "processing",
-      "open",
-      "unpaid",
-      "paused",
-      "pending",
-    ].includes(normalized)
-  ) {
-    return { label: normalized || "pending", className: "status-pill status-warning" };
-  }
-
-  if (["past_due", "canceled", "cancelled", "failed"].includes(normalized)) {
-    return { label: normalized, className: "status-pill status-error" };
-  }
-
-  return { label: normalized || "not started", className: "status-pill status-neutral" };
-}
-
 function getFriendlyPaymentMethod(row: PaymentHistoryRow) {
   const rawMethod = String(row.method || "").trim().toLowerCase();
   const rawEvent = String(row.eventType || "").trim().toLowerCase();
@@ -639,7 +611,6 @@ export default function CustomerProfilePage() {
       ? "Build Coverage"
       : "Auto Coverage";
 
-  const billingMeta = getBillingStatusMeta(profile?.billingAuto?.billingStatus);
   const billingAutoId = profile?.billingAuto?.id;
   const confirmedAutoBilling = previewAutoBilling?.leadId === billingAutoId ? previewAutoBilling : undefined;
   const autoBillingError = previewAutoBillingError?.leadId === billingAutoId ? previewAutoBillingError?.message : "";
@@ -702,7 +673,6 @@ export default function CustomerProfilePage() {
           amount: formatPaymentAmount(row.amount, row.currency),
           method: getFriendlyPaymentMethod(row),
           status,
-          statusClass: getBillingStatusMeta(status).className,
           receiptUrl: row.receiptUrl || "",
           eventType: row.eventType || `payment-${index}`,
         };
@@ -1800,85 +1770,71 @@ export default function CustomerProfilePage() {
           <section className="card" id="profile-billing">
             <div className="card-header">
               <h2>Billing &amp; Payments</h2>
-              {billingAuto && <p className="subtitle">
-                {profile.builds.length
-                  ? showBuildBilling ? "Auto and Build billing are listed separately." : "These controls charge Auto coverage only. Build protection is not billed here."
-                  : "These controls apply to the Auto policy only."}
-              </p>}
+              <p className="subtitle">Subscriptions, payment actions, and history.</p>
             </div>
-            {!billingAuto ? (
-              <div className="card-body empty-state">
-                {showBuildBilling ? "There is no Auto policy on this profile." : profile.builds.length
-                  ? "Build protection checkout is not available here. No Auto premium is needed for Build protection."
-                  : "No Auto policy is available for billing."}
-              </div>
-            ) : confirmedAutoBilling?.combined ? (
-              <div className="card-body">This customer pays once for Auto and Build. See the existing combined subscription below.</div>
-            ) : (
-              <>
-                <div className="card-body billing-layout billing-checkouts">
-                  <div className="billing-choice">
-                    <h3>Auto first payment &amp; monthly billing</h3>
+            {!billingAuto && !showBuildBilling && <div className="card-body empty-state">No Auto or Build policy is available for billing.</div>}
+            {confirmedAutoBilling?.combined && !showBuildBilling && (
+              <div className="card-body"><BillingNotice>Auto and Build share one subscription. Open the matching Build record to review combined billing.</BillingNotice></div>
+            )}
+            {billingAuto && !confirmedAutoBilling?.combined && (
+              <BillingPanel
+                id="auto-billing-title"
+                title="Auto Coverage billing"
+                testMode={billingAuto.stripeMode?.trim().toLowerCase() === "test"}
+                actions={<button type="button" className={billingSecondary} onClick={syncStripePayments} disabled={syncPaymentsLoading}>{syncPaymentsLoading ? "Syncing..." : "Sync payments"}</button>}
+              >
+                <BillingSummary rows={[
+                  ["Status", <BillingStatus status={confirmedAutoBilling?.cancelAtPeriodEnd ? "Ends at period close"
+                    : confirmedAutoBilling?.status || (confirmedAutoBilling?.needsReview ? "Needs review" : billingAuto.billingStatus)} />],
+                  ["Monthly premium", billingAuto.monthlyPremium ? formatCurrency(billingAuto.monthlyPremium) : "Not set"],
+                  ["Last invoice", billingAuto.lastInvoiceStatus ? <BillingStatus status={billingAuto.lastInvoiceStatus} /> : "Not available"],
+                  ["Last payment", billingAuto.lastPaymentDate ? formatDateTime(billingAuto.lastPaymentDate) : "Not available"],
+                ]} />
+                <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <h4 className="font-semibold">Monthly billing</h4>
                     {!confirmedAutoBilling ? (
-                      autoBillingError ? <p role="alert">{autoBillingError}</p> : <p role="status">Checking Auto subscription in Stripe...</p>
+                      autoBillingError ? <BillingNotice tone="error">{autoBillingError}</BillingNotice> : <p role="status" className="text-slate-600">Checking Auto billing in Stripe...</p>
                     ) : confirmedAutoBilling.subscriptionId ? (
-                      <p>{confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at period close." : "Auto monthly billing is already set up."}</p>
+                      <p className="text-slate-600">{confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at the close of the current billing period." : "This Auto plan already has monthly billing set up."}</p>
                     ) : confirmedAutoBilling.canStart === false ? (
-                      <p>{confirmedAutoBilling.needsReview ? "This older Auto record has no verified Stripe customer. Check its existing billing before taking payment." : "Activate the Auto plan before starting billing."}</p>
+                      <BillingNotice>{confirmedAutoBilling.needsReview ? "Verify this older record's existing Stripe billing before taking a payment." : "Activate the Auto plan before starting monthly billing."}</BillingNotice>
                     ) : (
                       <>
-                        <p id="monthly-checkout-detail">
+                        <p id="monthly-checkout-detail" className="text-slate-600">
                           {monthlyCheckoutAmount
-                            ? `${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} each month.`
-                            : "Set the monthly premium on the auto policy before starting checkout."}
+                            ? `Charge today: ${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} per month.`
+                            : "Save the monthly premium on the Auto policy before starting billing."}
                         </p>
-                        <button type="button" className="btn-primary" onClick={startMonthlyBilling} disabled={billingActionLoading} aria-describedby="monthly-checkout-detail">
-                          {confirmedAutoBilling.status ? "Start New Auto Monthly Billing" : "Collect First Payment & Start Auto Billing"}
+                        <button type="button" className={billingPrimary} onClick={startMonthlyBilling} disabled={billingActionLoading || !monthlyCheckoutAmount} aria-describedby="monthly-checkout-detail">
+                          Start Auto monthly billing
                         </button>
                       </>
                     )}
                   </div>
-                  <div className="billing-choice">
-                    <h3>Separate payment</h3>
-                    <p id="one-time-checkout-detail">Enter a separate amount. This does not start or change monthly billing.</p>
-                    <button type="button" className="btn-outline" onClick={chargeCustomerNow} disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId} aria-describedby="one-time-checkout-detail">
-                      One-Time Auto Charge
+                  <div className="space-y-2 sm:border-l sm:border-slate-200 sm:pl-4">
+                    <h4 className="font-semibold">One-time payment</h4>
+                    <p id="one-time-checkout-detail" className="text-slate-600">Charge a separate amount without starting or changing monthly billing.</p>
+                    <button type="button" className={billingSecondary} onClick={chargeCustomerNow} disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId} aria-describedby="one-time-checkout-detail">
+                      One-time Auto charge
                     </button>
                   </div>
                 </div>
-                <div className="card-body billing-layout">
-                  <Details
-                    rows={[
-                      ["Billing Status", confirmedAutoBilling?.cancelAtPeriodEnd
-                        ? "Ends at period close"
-                        : confirmedAutoBilling?.status || billingMeta.label],
-                      ["Monthly Premium", formatCurrency(billingAuto.monthlyPremium)],
-                      ["Stripe Mode", billingAuto.stripeMode || "-"],
-                      ["Last Invoice Status", billingAuto.lastInvoiceStatus || "-"],
-                      ["Last Payment Date", formatDateTime(billingAuto.lastPaymentDate)],
-                    ]}
-                  />
-                  <div className="payment-method">
-                    <h3>Stripe Record</h3>
-                    <p className="mono-text">Customer: {billingAuto.stripeCustomerId || "-"}</p>
-                    <p className="mono-text">Subscription: {confirmedAutoBilling?.subscriptionId || "-"}</p>
-                    <button className="link-button" onClick={updateCard} disabled={billingActionLoading}>
-                      Update card on file
-                    </button>
-                    <div className="action-stack">
-                      <button className="btn-outline" onClick={syncStripePayments} disabled={syncPaymentsLoading}>
-                        {syncPaymentsLoading ? "Syncing..." : "Sync Stripe Payments"}
-                      </button>
-                      {confirmedAutoBilling?.subscriptionId && (
-                        <button className="btn-outline" onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>
-                          Cancel Auto at Period End
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3">
+                  <button type="button" className={billingSecondary} onClick={updateCard} disabled={billingActionLoading}>Update card on file</button>
+                  {confirmedAutoBilling?.subscriptionId && (
+                    <button type="button" className={billingCancel} onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>Cancel Auto at period end</button>
+                  )}
                 </div>
                 <PaymentHistory rows={paymentHistoryRows} onViewReceipt={viewReceipt} />
-              </>
+                <details className="border-t border-slate-200 pt-3 text-slate-600">
+                  <summary className="cursor-pointer font-medium">Stripe record details</summary>
+                  <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                    <div><dt>Customer ID</dt><dd className="break-all font-mono">{billingAuto.stripeCustomerId || "Not available"}</dd></div>
+                    <div><dt>Subscription ID</dt><dd className="break-all font-mono">{confirmedAutoBilling?.subscriptionId || "Not available"}</dd></div>
+                  </dl>
+                </details>
+              </BillingPanel>
             )}
             {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} />}
           </section>
@@ -2096,43 +2052,6 @@ export default function CustomerProfilePage() {
           white-space: pre-wrap;
         }
 
-        .billing-layout {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-          gap: 1rem;
-        }
-
-        .billing-checkouts {
-          border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .billing-choice {
-          display: flex;
-          flex-direction: column;
-          align-items: flex-start;
-          gap: 0.45rem;
-        }
-
-        .billing-choice h3,
-        .billing-choice p {
-          margin: 0;
-        }
-
-        .billing-choice h3 {
-          font-size: 0.95rem;
-        }
-
-        .billing-choice p {
-          color: var(--text-muted);
-          font-size: 0.85rem;
-        }
-
-        .billing-choice button {
-          margin-top: auto;
-          text-align: left;
-        }
-
-        .payment-history-scroll,
         .activity-log-scroll {
           max-height: 360px;
           overflow: auto;
@@ -2236,7 +2155,6 @@ export default function CustomerProfilePage() {
           padding: 0;
         }
 
-        .status-pill,
         .coverage-pill {
           border-radius: 999px;
           display: inline-flex;
@@ -2245,24 +2163,16 @@ export default function CustomerProfilePage() {
           padding: 0.18rem 0.6rem;
         }
 
-        .coverage-active,
-        .status-active {
+        .coverage-active {
           background: #dbeafe;
           color: #1d4ed8;
         }
 
-        .coverage-inactive,
-        .status-neutral {
+        .coverage-inactive {
           background: #e5e7eb;
           color: #374151;
         }
 
-        .status-warning {
-          background: #fef9c3;
-          color: #854d0e;
-        }
-
-        .status-error,
         .notice-error {
           background: #fee2e2;
           color: #991b1b;
@@ -2296,8 +2206,7 @@ export default function CustomerProfilePage() {
             text-align: left;
           }
 
-          .grid-two,
-          .billing-layout {
+          .grid-two {
             grid-template-columns: minmax(0, 1fr);
           }
 
@@ -2463,46 +2372,19 @@ function PaymentHistory({
   rows: UiPaymentRow[];
   onViewReceipt: (url?: string) => void;
 }) {
-  return (
-    <div className="card-body payment-history-scroll">
-      <table className="crm-table">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Amount</th>
-            <th>Method</th>
-            <th>Status</th>
-            <th>Receipt</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr>
-              <td colSpan={5}>No Stripe payment history has been synced yet.</td>
-            </tr>
-          ) : (
-            rows.map((row, index) => (
-              <tr key={`${row.date}-${row.eventType}-${index}`}>
-                <td>{row.date}</td>
-                <td>{row.amount}</td>
-                <td>{row.method}</td>
-                <td>
-                  <span className={row.statusClass}>{row.status}</span>
-                </td>
-                <td>
-                  <button
-                    className="link-button"
-                    onClick={() => onViewReceipt(row.receiptUrl)}
-                    disabled={!row.receiptUrl}
-                  >
-                    {row.receiptUrl ? "View Receipt" : "No Receipt"}
-                  </button>
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
+  return <BillingHistory
+    title="Auto payment history"
+    headers={["Date", "Amount", "Method", "Status", "Receipt"]}
+    rows={rows.map((row, index) => ({
+      id: `${row.date}-${row.eventType}-${index}`,
+      cells: [
+        row.date,
+        row.amount,
+        row.method,
+        <BillingStatus status={row.status} />,
+        row.receiptUrl ? <button type="button" className="font-semibold text-blue-700 underline" onClick={() => onViewReceipt(row.receiptUrl)}>View receipt</button> : <span className="text-slate-500">Unavailable</span>,
+      ],
+    }))}
+    empty="No Stripe payment history has been synced yet."
+  />;
 }
