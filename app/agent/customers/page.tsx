@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPhoneDisplay } from "@/lib/phoneDisplay";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
@@ -390,7 +391,7 @@ export default function CustomersPage() {
                       <td className="px-3 py-3">
                         <div className="font-medium">{record.name || "-"}</div>
                         <div className="mt-1 text-xs text-gray-500">
-                          {record.phone || "-"}
+                          {formatPhoneDisplay(record.phone) || "-"}
                         </div>
                         <div className="text-xs text-gray-500">
                           {record.email || ""}

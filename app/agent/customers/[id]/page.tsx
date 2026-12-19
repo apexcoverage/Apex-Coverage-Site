@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPhoneDisplay } from "@/lib/phoneDisplay";
 import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 
 import React, { useEffect, useMemo, useState } from "react";
@@ -1586,7 +1587,7 @@ export default function CustomerProfilePage() {
               <p className="meta-text">Assigned Agent: {display.agent || "Unassigned"}</p>
             </div>
             <div className="summary-right">
-              <p>{display.phone || "-"}</p>
+              <p>{formatPhoneDisplay(display.phone) || "-"}</p>
               <p>{display.email || "-"}</p>
               <p>ZIP {display.zip || "-"}</p>
               <p className="meta-text">Created: {display.when || "-"}</p>
@@ -1682,7 +1683,7 @@ export default function CustomerProfilePage() {
               <Details
                 rows={[
                   ["Name", display.name],
-                  ["Phone", display.phone],
+                  ["Phone", formatPhoneDisplay(display.phone)],
                   ["Email", display.email],
                   ["Mailing Address", mailingAddress(display)],
                   ["ZIP", display.zip],
