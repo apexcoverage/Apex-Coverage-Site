@@ -109,6 +109,46 @@ test("Build billing stores the amount and stable key only on a verified Build te
   assert.equal(sheets.has("Payments"), false);
 });
 
+test("saving a Build monthly premium changes only that Build record and billing mode", () => {
+  for (const buildBilling of [false, true]) {
+    const { context, sheets, rows } = fixture({ buildBilling, liveBilling: !buildBilling });
+    context.logRow = () => {};
+    const sheet = mockSheet();
+    const vin = "1FTFW1ET3EFA00001";
+    const email = "example@example.test";
+    sheet.appendRow(["Email", "VIN", "Status", "Build Monthly Premium Cents", "Test Build Monthly Premium Cents",
+      "Auto Coverage Review", "Build Stripe Customer ID", "Test Build Stripe Customer ID", "Tier Interest"]);
+    sheet.appendRow([email, vin, "Active", 4900, 5900, "Requested", "cus_live", "cus_test", "Apex"]);
+    sheet.appendRow(["other@example.test", vin, "Active", 7700, 8800]);
+    sheets.set("Build Reviews", sheet);
+    const autos = mockSheet();
+    autos.appendRow(["Monthly Premium"]);
+    autos.appendRow(["89.00"]);
+    sheets.set("Leads", autos);
+    assert.equal(context.agentUpdateBuildReview_(2, { buildMonthlyPremiumCents: 49 }).ok, false);
+    assert.equal(context.agentUpdateBuildReview_(4, { buildMonthlyPremiumCents: 6100 }).ok, false);
+    assert.equal(context.agentUpdateBuildReview_(2, { buildTier: "Let system recommend" }).ok, false);
+    const update = context.agentUpdateBuildReview_(2, { buildMonthlyPremiumCents: 6150, buildTier: "Street Plus" });
+    assert.equal(update.premiumSaved, true);
+    assert.equal(update.tierSaved, true);
+    const [saved, other] = rows("Build Reviews");
+    assert.equal(saved["Build Monthly Premium Cents"], buildBilling ? 4900 : 6150);
+    assert.equal(saved["Test Build Monthly Premium Cents"], buildBilling ? 6150 : 5900);
+    assert.equal(saved["Auto Coverage Review"], "Requested");
+    assert.equal(saved["Build Tier"], "Street Plus");
+    assert.equal(saved["Tier Interest"], "Apex");
+    assert.equal(saved["Build Stripe Customer ID"], "cus_live");
+    assert.equal(saved["Test Build Stripe Customer ID"], "cus_test");
+    assert.equal(other["Build Monthly Premium Cents"], 7700);
+    assert.equal(other["Test Build Monthly Premium Cents"], 8800);
+    assert.equal(rows("Leads")[0]["Monthly Premium"], "89.00");
+    assert.equal(context.apexBuildBilling_({ id: 2, mode: "read" }, !buildBilling).record.premiumCents, "6150");
+    assert.equal(sheets.has("Payments"), false);
+    assert.equal(context.agentUpdateBuildReview_(2, { buildMonthlyPremiumCents: "" }).premiumSaved, true);
+    assert.equal(context.apexBuildBilling_({ id: 2, mode: "read" }, !buildBilling).record.premiumCents, "");
+  }
+});
+
 test("the shared Apps Script still dispatches existing payment and auto update requests", () => {
   const { context } = fixture();
   context.agentAppendPaymentHistory_ = (body) => ({ ok: true, invoice: body.stripeInvoiceId });

@@ -2,8 +2,8 @@ export default function ConsentDisclosure() {
   return (
     <span>
       Apex Pro Services (doing business as Apex Coverage) would like your
-      consent to send customer care text message communications from (844)
-      398-2739 to your mobile number listed above, in response to your questions
+      consent to send customer care text message communications from
+      844-398-2739 to your mobile number listed above, in response to your questions
       or to provide information relevant to your relationship with us.
       <br />
       <br />

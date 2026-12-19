@@ -5,13 +5,6 @@ import ConsentDisclosure from "./ConsentDisclosure";
 import { RequestReceipt, requestInterest } from "./RequestReceipt";
 import type { InterestProduct } from "@/lib/interestIntake";
 
-declare global {
-  interface Window {
-    gtag?: (...args: unknown[]) => void;
-    gtag_report_conversion?: (url?: string) => boolean;
-  }
-}
-
 const input = "mt-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-slate-950";
 
 export default function AdLeadForm({ source }: { source: "home" | "ad" }) {
@@ -35,9 +28,6 @@ export default function AdLeadForm({ source }: { source: "home" | "ad" }) {
         action: "start", token: key.current, source, product: interest,
         details: { ...Object.fromEntries(form), consent: form.has("consent") },
       }));
-      if (source === "ad") {
-        try { window.gtag_report_conversion?.(); } catch { /* Tracking cannot invalidate a saved request. */ }
-      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not send your request.");
     } finally {

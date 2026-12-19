@@ -1312,6 +1312,7 @@ function agentListBuildReviews_() {
     installerInfo: colAny(["Shop / Installer Info", "Installer Info"]),
     documentation: colAny(["Documentation", "Documentation Available"]),
     tierInterest: colAny(["Tier Interest"]),
+    buildTier: colAny(["Build Tier"]),
     deductible: colAny(["Preferred Deductible", "Deductible"]),
     drivingHistory: colAny(["Driving History"]),
     claimHistory: colAny(["Claim History"]),
@@ -1324,7 +1325,9 @@ function agentListBuildReviews_() {
     documentsReceived: colAny(["Agent Documents Received"]),
     billingTrack: colAny(["Billing Track"]),
     buildBillingKey: colAny(["Build Billing Key"]),
-    buildStripeCustomerId: colAny(["Build Stripe Customer ID"])
+    buildStripeCustomerId: colAny(["Build Stripe Customer ID"]),
+    buildMonthlyPremiumCents: colAny([PropertiesService.getScriptProperties().getProperty('APEX_BUILD_BILLING_TEST') === '1'
+      ? "Test Build Monthly Premium Cents" : "Build Monthly Premium Cents"])
   };
 
   const vals = sh.getDataRange().getValues();
@@ -1375,6 +1378,7 @@ function agentListBuildReviews_() {
       installerInfo: read(row, "installerInfo"),
       documentation: read(row, "documentation"),
       tierInterest: read(row, "tierInterest"),
+      buildTier: read(row, "buildTier"),
       deductible: read(row, "deductible"),
       drivingHistory: read(row, "drivingHistory"),
       claimHistory: read(row, "claimHistory"),
@@ -1390,7 +1394,8 @@ function agentListBuildReviews_() {
       documentsReceived: read(row, "documentsReceived"),
       billingTrack: read(row, "billingTrack"),
       buildBillingKey: read(row, "buildBillingKey"),
-      buildStripeCustomerId: read(row, "buildStripeCustomerId")
+      buildStripeCustomerId: read(row, "buildStripeCustomerId"),
+      buildMonthlyPremiumCents: read(row, "buildMonthlyPremiumCents")
     });
   }
 
@@ -1488,7 +1493,17 @@ function agentUpdateBuildReview_(id, patch) {
   const ss = SpreadsheetApp.getActive();
   const sh = ss.getSheetByName(BUILD_REVIEWS_TAB);
   if (!sh) return { ok: false, error: "Missing Build Reviews sheet" };
-  if (!id || id < 2) return { ok: false, error: "Invalid id" };
+  if (!Number.isInteger(id) || id < 2 || id > sh.getLastRow()) return { ok: false, error: "Invalid id" };
+
+  const savesPremium = patch && Object.prototype.hasOwnProperty.call(patch, "buildMonthlyPremiumCents");
+  const cents = savesPremium ? patch.buildMonthlyPremiumCents : undefined;
+  const savesTier = patch && Object.prototype.hasOwnProperty.call(patch, "buildTier");
+  if (savesTier && ["", "Street", "Street Plus", "Apex"].indexOf(patch.buildTier) === -1) {
+    return { ok: false, error: "Select a valid Build tier." };
+  }
+  if (savesPremium && cents !== "" && (!Number.isInteger(cents) || cents < 50 || cents > 99999999)) {
+    return { ok: false, error: "Enter a valid Build monthly premium of at least $0.50." };
+  }
 
   const lastCol = sh.getLastColumn();
   if (lastCol < 1) return { ok: false, error: "Build Reviews sheet has no columns" };
@@ -1566,13 +1581,18 @@ function agentUpdateBuildReview_(id, patch) {
     if (col) sh.getRange(id, col).setValue(patch[k]);
   });
 
+  if (savesPremium) {
+    const test = PropertiesService.getScriptProperties().getProperty('APEX_BUILD_BILLING_TEST') === '1';
+    sh.getRange(id, ensureCol1(test ? "Test Build Monthly Premium Cents" : "Build Monthly Premium Cents")).setValue(cents);
+  }
   if (patch && patch.activityNote) {
     agentAppendActivityLog_(sh, id, patch.activityNote, ensureCol1);
   }
 
+  if (savesTier) sh.getRange(id, ensureCol1("Build Tier")).setValue(patch.buildTier);
   logRow("agentUpdateBuildReview", { id: id, patch: patch });
 
-  return { ok: true };
+  return { ok: true, premiumSaved: !!savesPremium, tierSaved: !!savesTier };
 }
 
 function agentDeleteBuildReview_(id) {

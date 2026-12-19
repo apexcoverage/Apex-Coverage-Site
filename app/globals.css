@@ -233,3 +233,79 @@ body { background: #fff; }
     box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.1);
   }
 }
+
+/* Match existing action buttons and button-like links, not text links or navigation toggles. */
+:is(
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
+  a:is(.btn-primary, .btn-secondary, .btn-outline,
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="inline-flex"][class~="border"]))
+):not([aria-expanded], [aria-haspopup], [aria-pressed], [aria-label], [role="tab"], [role="switch"]) {
+  border-radius: 0.375rem;
+  box-shadow: inset 0 0 0 1px rgb(15 23 42 / 12%), 0 1px 2px rgb(15 23 42 / 16%);
+  transition: filter 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+@media (hover: hover) {
+  :is(
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
+  a:is(.btn-primary, .btn-secondary, .btn-outline,
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="inline-flex"][class~="border"]))
+):not([aria-expanded], [aria-haspopup], [aria-pressed], [aria-label], [role="tab"], [role="switch"]):not(:disabled, [aria-disabled="true"]):hover {
+    filter: brightness(0.88);
+    box-shadow: inset 0 0 0 1px rgb(15 23 42 / 18%), 0 2px 5px rgb(15 23 42 / 24%);
+  }
+}
+
+:is(
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
+  a:is(.btn-primary, .btn-secondary, .btn-outline,
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="inline-flex"][class~="border"]))
+):not([aria-expanded], [aria-haspopup], [aria-pressed], [aria-label], [role="tab"], [role="switch"]):not(:disabled, [aria-disabled="true"]):active {
+  transform: translateY(1px);
+  box-shadow: none;
+}
+
+:is(
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
+  a:is(.btn-primary, .btn-secondary, .btn-outline,
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="inline-flex"][class~="border"]))
+):not([aria-expanded], [aria-haspopup], [aria-pressed], [aria-label], [role="tab"], [role="switch"]):focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+:is(
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
+  a:is(.btn-primary, .btn-secondary, .btn-outline,
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="inline-flex"][class~="border"]))
+):not([aria-expanded], [aria-haspopup], [aria-pressed], [aria-label], [role="tab"], [role="switch"]):is(:disabled, [aria-disabled="true"]) {
+  box-shadow: none;
+  filter: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(
+  button:is(.btn-primary, .btn-secondary, .btn-outline, [type="submit"][class*="rounded"][class*="bg-"],
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="border"])),
+  a:is(.btn-primary, .btn-secondary, .btn-outline,
+    .apex-agent-button-primary, .apex-agent-button-secondary,
+    [class*="rounded"][class*="px-"][class*="py-"]:is([class*="bg-"], [class~="inline-flex"][class~="border"]))
+):not([aria-expanded], [aria-haspopup], [aria-pressed], [aria-label], [role="tab"], [role="switch"]) { transition: none; }
+}

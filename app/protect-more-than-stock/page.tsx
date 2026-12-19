@@ -204,10 +204,10 @@ export default function ProtectMoreThanStockPage() {
               Your upgrades should not disappear when it matters.
             </h2>
             <p className="mt-5 text-base leading-7 text-slate-600">
-              Say a Mustang has a documented supercharger package, supporting
-              fuel upgrades, and related parts worth about $9,000. With Apex,
-              eligible approved modifications can be part of the review instead
-              of being treated like invisible extras.
+              Say a collision damages an aftermarket intercooler listed on a
+              Mustang&apos;s approved build. When you file a claim, Apex checks
+              whether the policy covers the collision and reviews the damage
+              and supporting documentation for the listed part.
             </p>
             <p className="mt-4 text-sm leading-6 text-slate-500">
               A part failing on its own is not automatically a covered loss. For a loss the terms cover, Apex reviews the approved parts, documentation, and applicable deductible before determining any payment. Coverage, eligibility, valuation, deductibles, exclusions, and

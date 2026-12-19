@@ -1,13 +1,16 @@
 "use client";
 
+import { formatPhoneDisplay } from "@/lib/phoneDisplay";
 import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { autoDraftPeriod } from "@/lib/autoDraftPayment";
-import { AUTO_DISCOUNT_OPTIONS } from "@/lib/quotes/options";
+import { AUTO_DISCOUNT_OPTIONS, MODIFIED_TIER_OPTIONS } from "@/lib/quotes/options";
 import { InsuranceCardPanel } from "@/components/InsuranceCardPanel";
+import { buildPremiumCents, storedBuildPremiumCents } from "@/lib/buildBillingTest";
 import { BuildBillingPanel } from "@/components/agent/BuildBillingPanel";
+import { BillingHistory, BillingNotice, BillingPanel, BillingStatus, BillingSummary, billingCancel, billingPrimary, billingSecondary } from "@/components/agent/BillingPanel";
 import { parseCardVehicles, policyPeriodIsTooShort, serializeCardVehicles, suggestedMonthlyExpiration, type InsuranceCardVehicle } from "@/lib/insuranceCards";
 
 type AutoLead = {
@@ -75,11 +78,13 @@ type BuildReview = {
   installerInfo: string;
   documentation: string;
   tierInterest: string;
+  buildTier?: string;
   deductible: string;
   drivingHistory: string;
   claimHistory: string;
   discountNotes: string;
   autoInsuranceReview: string;
+  buildMonthlyPremiumCents?: string | number;
   consent: string;
   status?: string;
   agent?: string;
@@ -114,7 +119,6 @@ type UiPaymentRow = {
   amount: string;
   method: string;
   status: string;
-  statusClass: string;
   receiptUrl: string;
   eventType: string;
 };
@@ -180,16 +184,141 @@ type BuildForm = {
   professionalInstallStatus: string;
   installerInfo: string;
   documentation: string;
-  tierInterest: string;
+  buildTier: string;
   deductible: string;
   drivingHistory: string;
   claimHistory: string;
   discountNotes: string;
-  autoInsuranceReview: string;
+  monthlyPremium: string;
 };
 
 const AUTO_STATUSES = ["Won", "Inactive", "Canceled", "Lost", "Do Not Contact"];
 const BUILD_STATUSES = ["Active", "Inactive", "Canceled", "Rejected", "Lost"];
+const BUILD_TIERS = MODIFIED_TIER_OPTIONS.filter((tier) => tier !== "Let system recommend");
+const BUILD_TIER_LABELS: Record<string, string> = { Street: "Street Tier", "Street Plus": "Street+ Tier", Apex: "Apex Build Tier" };
+const BUILD_OPTIONS: Record<string, [string, string][]> = {
+  "titleStatus": [
+    [
+      "clean",
+      "Clean title"
+    ],
+    [
+      "rebuilt",
+      "Rebuilt title"
+    ],
+    [
+      "salvage",
+      "Salvage title"
+    ],
+    [
+      "not-sure",
+      "Not sure"
+    ]
+  ],
+  "vehicleUse": [
+    [
+      "daily-driver",
+      "Daily driver"
+    ],
+    [
+      "weekend-car",
+      "Weekend car"
+    ],
+    [
+      "show-car",
+      "Show car / meets"
+    ],
+    [
+      "mixed-use",
+      "Mixed use"
+    ]
+  ],
+  "professionalInstallStatus": [
+    [
+      "shop-installed",
+      "Shop installed"
+    ],
+    [
+      "mixed-shop-diy",
+      "Mix of shop and DIY work"
+    ],
+    [
+      "diy",
+      "DIY installed"
+    ],
+    [
+      "not-sure",
+      "Not sure"
+    ]
+  ],
+  "deductible": [
+    [
+      "250",
+      "$250"
+    ],
+    [
+      "500",
+      "$500"
+    ],
+    [
+      "750",
+      "$750"
+    ],
+    [
+      "1000",
+      "$1,000"
+    ],
+    [
+      "1500",
+      "$1,500"
+    ],
+    [
+      "2000",
+      "$2,000"
+    ]
+  ],
+  "drivingHistory": [
+    [
+      "clean",
+      "Clean record"
+    ],
+    [
+      "minor",
+      "Minor violations"
+    ],
+    [
+      "accident",
+      "Recent accident or claim"
+    ],
+    [
+      "multiple",
+      "Multiple incidents"
+    ],
+    [
+      "prefer-discuss",
+      "Prefer to discuss"
+    ]
+  ],
+  "claimHistory": [
+    [
+      "none",
+      "No recent claims"
+    ],
+    [
+      "one",
+      "One recent claim"
+    ],
+    [
+      "multiple",
+      "Multiple recent claims"
+    ],
+    [
+      "not-sure",
+      "Not sure"
+    ]
+  ]
+};
+const BUILD_DOCUMENTS = ["Receipts", "Photos", "VIN", "Mileage at install", "Labor invoice", "Maintenance records", "Still gathering docs"];
 
 function contactKey(item: { email?: string; phone?: string; name?: string }) {
   const email = String(item.email || "").trim().toLowerCase();
@@ -381,34 +510,6 @@ function formatPaymentAmount(value?: string, currency?: string) {
   }).format(amount);
 }
 
-function getBillingStatusMeta(status?: string) {
-  const normalized = String(status || "").trim().toLowerCase();
-
-  if (["active", "paid", "trialing", "succeeded"].includes(normalized)) {
-    return { label: normalized || "active", className: "status-pill status-active" };
-  }
-
-  if (
-    [
-      "initiated",
-      "incomplete",
-      "processing",
-      "open",
-      "unpaid",
-      "paused",
-      "pending",
-    ].includes(normalized)
-  ) {
-    return { label: normalized || "pending", className: "status-pill status-warning" };
-  }
-
-  if (["past_due", "canceled", "cancelled", "failed"].includes(normalized)) {
-    return { label: normalized, className: "status-pill status-error" };
-  }
-
-  return { label: normalized || "not started", className: "status-pill status-neutral" };
-}
-
 function getFriendlyPaymentMethod(row: PaymentHistoryRow) {
   const rawMethod = String(row.method || "").trim().toLowerCase();
   const rawEvent = String(row.eventType || "").trim().toLowerCase();
@@ -520,6 +621,7 @@ function autoFormFromRecord(auto?: AutoLead): AutoForm {
 }
 
 function buildFormFromRecord(build?: BuildReview): BuildForm {
+  const cents = storedBuildPremiumCents(build?.buildMonthlyPremiumCents);
   return {
     status: build?.status || "Active",
     year: build?.year || "",
@@ -535,12 +637,12 @@ function buildFormFromRecord(build?: BuildReview): BuildForm {
     professionalInstallStatus: build?.professionalInstallStatus || "",
     installerInfo: build?.installerInfo || "",
     documentation: build?.documentation || "",
-    tierInterest: build?.tierInterest || "",
+    buildTier: build?.buildTier && BUILD_TIERS.includes(build.buildTier) ? build.buildTier : "",
     deductible: build?.deductible || "",
     drivingHistory: build?.drivingHistory || "",
     claimHistory: build?.claimHistory || "",
     discountNotes: build?.discountNotes || "",
-    autoInsuranceReview: build?.autoInsuranceReview || "",
+    monthlyPremium: cents === null ? "" : (cents / 100).toFixed(2),
   };
 }
 
@@ -639,7 +741,6 @@ export default function CustomerProfilePage() {
       ? "Build Coverage"
       : "Auto Coverage";
 
-  const billingMeta = getBillingStatusMeta(profile?.billingAuto?.billingStatus);
   const billingAutoId = profile?.billingAuto?.id;
   const confirmedAutoBilling = previewAutoBilling?.leadId === billingAutoId ? previewAutoBilling : undefined;
   const autoBillingError = previewAutoBillingError?.leadId === billingAutoId ? previewAutoBillingError?.message : "";
@@ -702,7 +803,6 @@ export default function CustomerProfilePage() {
           amount: formatPaymentAmount(row.amount, row.currency),
           method: getFriendlyPaymentMethod(row),
           status,
-          statusClass: getBillingStatusMeta(status).className,
           receiptUrl: row.receiptUrl || "",
           eventType: row.eventType || `payment-${index}`,
         };
@@ -874,11 +974,20 @@ export default function CustomerProfilePage() {
       alert("Enter a valid 17-character VIN for the covered build before saving.");
       return;
     }
+    const { monthlyPremium, buildTier, ...details } = buildForm;
+    const cents = monthlyPremium.trim() ? buildPremiumCents(monthlyPremium) : null;
+    if (monthlyPremium.trim() && cents === null) {
+      alert("Enter a valid Build monthly premium of at least $0.50.");
+      return;
+    }
+    const currentCents = storedBuildPremiumCents(profile?.primaryBuild?.buildMonthlyPremiumCents);
     setSaving(`build-${editingBuildId}`);
 
     try {
       await updateBuild(editingBuildId, {
-        ...buildForm,
+        ...details,
+        ...(cents === currentCents ? {} : { buildMonthlyPremiumCents: cents ?? "" }),
+        ...(buildTier === (profile?.primaryBuild?.buildTier || "") ? {} : { buildTier }),
         status: buildForm.status === profile?.primaryBuild?.status ? undefined : buildForm.status,
         activityNote: "Build coverage details updated",
       });
@@ -1035,7 +1144,7 @@ export default function CustomerProfilePage() {
   }
 
   async function startMonthlyBilling() {
-    if (!confirmedAutoBilling || confirmedAutoBilling.subscriptionId || confirmedAutoBilling.combined || confirmedAutoBilling.canStart === false) return;
+    if (!confirmedAutoBilling || confirmedAutoBilling.subscriptionId || confirmedAutoBilling.combined || confirmedAutoBilling.needsReview || confirmedAutoBilling.canStart === false) return;
     const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
     if (!monthlyCheckoutAmount) {
       alert("Save a monthly premium of at least $0.50 before starting billing.");
@@ -1062,6 +1171,9 @@ export default function CustomerProfilePage() {
   }
 
   async function chargeCustomerNow() {
+    if (!confirmedAutoBilling || confirmedAutoBilling.combined || confirmedAutoBilling.needsReview ||
+        (confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId)) return;
+
     const input = window.prompt(
       "Enter the one-time charge amount in dollars (example: 75 or 125.50)"
     );
@@ -1384,31 +1496,37 @@ export default function CustomerProfilePage() {
               <p className="meta-text">Dashboard / Customers / {display.name || "Customer"}</p>
             </div>
           </div>
-          <div className="crm-header-right">
-            <button className="btn-secondary" onClick={addNote} disabled={saving === "note"}>
-              Add Note
-            </button>
-            {profile.hasAuto && auto && (
-              <button
-                className="btn-secondary"
-                onClick={generateAutoCoveragePacket}
-                disabled={saving === "auto-document"}
-              >
-                {saving === "auto-document" ? "Generating..." : "Generate Auto Declarations"}
+          <div id="profile-coverage" aria-label="Coverage controls" role="group" className="crm-header-right min-w-0 w-full justify-center sm:w-auto">
+            {profile.hasAuto ? (
+              <button className="btn-outline" onClick={deactivateAuto}>
+                Deactivate Auto Coverage
+              </button>
+            ) : (
+              <button className="btn-primary" onClick={() => manageInterest("auto")} disabled={saving === "add-auto"}>
+                {profile.auto ? "Open Auto Setup" : "Add Auto Interest"}
               </button>
             )}
-            {primaryBuild && isCoverageCustomer("build", primaryBuild) && (
+
+            {primaryBuild && isCoverageCustomer("build", primaryBuild) ? (
+              (
+                <button className="btn-outline" onClick={() => deactivateBuild(primaryBuild)}>
+                  Deactivate Build Coverage
+                </button>
+              )
+            ) : (
               <button
-                className="btn-secondary"
-                onClick={generateBuildProtectionPacket}
-                disabled={saving === "build-document"}
+                className="btn-primary"
+                onClick={() => manageInterest("build")}
+                disabled={!auto || saving === "add-build"}
               >
-                {saving === "build-document" ? "Generating..." : "Generate Build Protection"}
+                {primaryBuild ? "Open Build Setup" : "Add Build Interest"}
               </button>
             )}
-            <button className="btn-primary" onClick={openContactEditor}>
-              Edit Contact
-            </button>
+
+
+            {!auto && !primaryBuild && (
+              <p className="meta-text">No coverage records are available to manage.</p>
+            )}
           </div>
         </header>
 
@@ -1469,7 +1587,7 @@ export default function CustomerProfilePage() {
               <p className="meta-text">Assigned Agent: {display.agent || "Unassigned"}</p>
             </div>
             <div className="summary-right">
-              <p>{display.phone || "-"}</p>
+              <p>{formatPhoneDisplay(display.phone) || "-"}</p>
               <p>{display.email || "-"}</p>
               <p>ZIP {display.zip || "-"}</p>
               <p className="meta-text">Created: {display.when || "-"}</p>
@@ -1554,67 +1672,25 @@ export default function CustomerProfilePage() {
             </div>
           </section>
 
-          <section className="grid-two">
-            <section className="card">
-              <div className="card-header">
-                <h2>Contact Info</h2>
-              </div>
-              <div className="card-body">
-                <Details
-                  rows={[
-                    ["Name", display.name],
-                    ["Phone", display.phone],
-                    ["Email", display.email],
-                    ["Mailing Address", mailingAddress(display)],
-                    ["ZIP", display.zip],
-                    ["Date of Birth", display.dob],
-                  ]}
-                />
-              </div>
-              <CardActions>
-                <button className="link-button" onClick={openContactEditor}>
-                  Edit contact details
-                </button>
-              </CardActions>
-            </section>
-
-            <section className="card" id="profile-coverage">
-              <div className="card-header">
-                <h2>Coverage Controls</h2>
-              </div>
-              <div className="card-body action-stack">
-                {profile.hasAuto ? (
-                  <button className="btn-outline" onClick={deactivateAuto}>
-                    Deactivate Auto Coverage
-                  </button>
-                ) : (
-                  <button className="btn-primary" onClick={() => manageInterest("auto")} disabled={saving === "add-auto"}>
-                    {profile.auto ? "Open Auto Setup" : "Add Auto Interest"}
-                  </button>
-                )}
-
-                {primaryBuild && isCoverageCustomer("build", primaryBuild) ? (
-                  (
-                    <button className="btn-outline" onClick={() => deactivateBuild(primaryBuild)}>
-                      Deactivate Build Coverage
-                    </button>
-                  )
-                ) : (
-                  <button
-                    className="btn-primary"
-                    onClick={() => manageInterest("build")}
-                    disabled={!auto || saving === "add-build"}
-                  >
-                    {primaryBuild ? "Open Build Setup" : "Add Build Interest"}
-                  </button>
-                )}
-
-
-                {!auto && !primaryBuild && (
-                  <p className="meta-text">No coverage records are available to manage.</p>
-                )}
-              </div>
-            </section>
+          <section className="card contact-card">
+            <div className="card-header card-header-with-actions">
+              <h2>Contact Info</h2>
+              <button className="btn-secondary" onClick={openContactEditor}>
+                Edit contact details
+              </button>
+            </div>
+            <div className="card-body">
+              <Details
+                rows={[
+                  ["Name", display.name],
+                  ["Phone", formatPhoneDisplay(display.phone)],
+                  ["Email", display.email],
+                  ["Mailing Address", mailingAddress(display)],
+                  ["ZIP", display.zip],
+                  ["Date of Birth", display.dob],
+                ]}
+              />
+            </div>
           </section>
 
           <section className="card">
@@ -1717,7 +1793,7 @@ export default function CustomerProfilePage() {
             )}
           </section>
 
-          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={paidAutoPeriod} onEdit={openAutoEditor} onEditContact={openContactEditor} />}
+          {auto && profile.hasAuto && <InsuranceCardPanel policy={{ ...auto, ...(!auto.addressLine1 ? { addressLine1: display.addressLine1, addressLine2: display.addressLine2, city: display.city, state: display.state, zip: display.zip } : {}) }} paidPeriod={paidAutoPeriod} />}
 
           <section className="card">
             <div className="card-header card-header-with-actions">
@@ -1746,16 +1822,23 @@ export default function CustomerProfilePage() {
                   <Input label="VIN" value={buildForm.vin} onChange={(value) => setBuildForm((prev) => ({ ...prev, vin: value }))} />
                   <Input label="Current Mileage" value={buildForm.mileage} onChange={(value) => setBuildForm((prev) => ({ ...prev, mileage: value }))} />
                   <Input label="Annual Mileage" value={buildForm.annualMileage} onChange={(value) => setBuildForm((prev) => ({ ...prev, annualMileage: value }))} />
-                  <Input label="Title Status" value={buildForm.titleStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, titleStatus: value }))} />
-                  <Input label="Vehicle Use" value={buildForm.vehicleUse} onChange={(value) => setBuildForm((prev) => ({ ...prev, vehicleUse: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.titleStatus} label="Title Status" value={buildForm.titleStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, titleStatus: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.vehicleUse} label="Vehicle Use" value={buildForm.vehicleUse} onChange={(value) => setBuildForm((prev) => ({ ...prev, vehicleUse: value }))} />
                   <Input label="Parts Value" value={buildForm.partsValue} onChange={(value) => setBuildForm((prev) => ({ ...prev, partsValue: value }))} />
-                  <Input label="Install Status" value={buildForm.professionalInstallStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, professionalInstallStatus: value }))} />
-                  <Input label="Documentation" value={buildForm.documentation} onChange={(value) => setBuildForm((prev) => ({ ...prev, documentation: value }))} />
-                  <Input label="Tier Interest" value={buildForm.tierInterest} onChange={(value) => setBuildForm((prev) => ({ ...prev, tierInterest: value }))} />
-                  <Input label="Deductible" value={buildForm.deductible} onChange={(value) => setBuildForm((prev) => ({ ...prev, deductible: value }))} />
-                  <Input label="Driving History" value={buildForm.drivingHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, drivingHistory: value }))} />
-                  <Input label="Claim History" value={buildForm.claimHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, claimHistory: value }))} />
-                  <Input label="Auto Review Requested" value={buildForm.autoInsuranceReview} onChange={(value) => setBuildForm((prev) => ({ ...prev, autoInsuranceReview: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.professionalInstallStatus} label="Install Status" value={buildForm.professionalInstallStatus} onChange={(value) => setBuildForm((prev) => ({ ...prev, professionalInstallStatus: value }))} />
+                  <BuildDocuments value={buildForm.documentation} onChange={(value) => setBuildForm((prev) => ({ ...prev, documentation: value }))} />
+                  <label className="field">
+                    <span>Build Tier</span>
+                    <select value={buildForm.buildTier} onChange={(event) => setBuildForm((prev) => ({ ...prev, buildTier: event.target.value }))}>
+                      <option value="">Not set</option>
+                      {BUILD_TIERS.map((tier) => <option key={tier} value={tier}>{BUILD_TIER_LABELS[tier]}</option>)}
+                    </select>
+                  </label>
+                  <BuildSelect options={BUILD_OPTIONS.deductible} label="Deductible" value={buildForm.deductible} onChange={(value) => setBuildForm((prev) => ({ ...prev, deductible: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.drivingHistory} label="Driving History" value={buildForm.drivingHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, drivingHistory: value }))} />
+                  <BuildSelect options={BUILD_OPTIONS.claimHistory} label="Claim History" value={buildForm.claimHistory} onChange={(value) => setBuildForm((prev) => ({ ...prev, claimHistory: value }))} />
+                  <Input label="Build Monthly Premium" inputMode="decimal" value={buildForm.monthlyPremium} onChange={(value) => setBuildForm((prev) => ({ ...prev, monthlyPremium: value }))} />
+                  <p className="help">Saving this amount does not charge the customer or change an existing subscription.</p>
                   <Textarea label="Parts List" value={buildForm.partsList} onChange={(value) => setBuildForm((prev) => ({ ...prev, partsList: value }))} />
                   <Textarea label="Installer Info" value={buildForm.installerInfo} onChange={(value) => setBuildForm((prev) => ({ ...prev, installerInfo: value }))} />
                   <Textarea label="Discount Notes" value={buildForm.discountNotes} onChange={(value) => setBuildForm((prev) => ({ ...prev, discountNotes: value }))} />
@@ -1783,11 +1866,11 @@ export default function CustomerProfilePage() {
                     ["Parts Value", primaryBuild.partsValue || "-"],
                     ["Install Status", primaryBuild.professionalInstallStatus || "-"],
                     ["Documentation", primaryBuild.documentation || "-"],
-                    ["Tier Interest", primaryBuild.tierInterest || "-"],
+                    ["Build Tier", BUILD_TIER_LABELS[buildFormFromRecord(primaryBuild).buildTier] || "Not set"],
                     ["Deductible", primaryBuild.deductible || "-"],
                     ["Driving History", primaryBuild.drivingHistory || "-"],
                     ["Claim History", primaryBuild.claimHistory || "-"],
-                    ["Auto Review Requested", primaryBuild.autoInsuranceReview || "-"],
+                    ["Monthly Premium", formatCurrency(buildFormFromRecord(primaryBuild).monthlyPremium)],
                     ["Parts List", primaryBuild.partsList || "-"],
                     ["Installer Info", primaryBuild.installerInfo || "-"],
                     ["Discount Notes", primaryBuild.discountNotes || "-"],
@@ -1800,87 +1883,77 @@ export default function CustomerProfilePage() {
           <section className="card" id="profile-billing">
             <div className="card-header">
               <h2>Billing &amp; Payments</h2>
-              {billingAuto && <p className="subtitle">
-                {profile.builds.length
-                  ? showBuildBilling ? "Auto and Build billing are listed separately." : "These controls charge Auto coverage only. Build protection is not billed here."
-                  : "These controls apply to the Auto policy only."}
-              </p>}
+              <p className="subtitle">Subscriptions, payment actions, and history.</p>
             </div>
-            {!billingAuto ? (
-              <div className="card-body empty-state">
-                {showBuildBilling ? "There is no Auto policy on this profile." : profile.builds.length
-                  ? "Build protection checkout is not available here. No Auto premium is needed for Build protection."
-                  : "No Auto policy is available for billing."}
-              </div>
-            ) : confirmedAutoBilling?.combined ? (
-              <div className="card-body">This customer pays once for Auto and Build. See the existing combined subscription below.</div>
-            ) : (
-              <>
-                <div className="card-body billing-layout billing-checkouts">
-                  <div className="billing-choice">
-                    <h3>Auto first payment &amp; monthly billing</h3>
-                    {!confirmedAutoBilling ? (
-                      autoBillingError ? <p role="alert">{autoBillingError}</p> : <p role="status">Checking Auto subscription in Stripe...</p>
-                    ) : confirmedAutoBilling.subscriptionId ? (
-                      <p>{confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at period close." : "Auto monthly billing is already set up."}</p>
-                    ) : confirmedAutoBilling.canStart === false ? (
-                      <p>{confirmedAutoBilling.needsReview ? "This older Auto record has no verified Stripe customer. Check its existing billing before taking payment." : "Activate the Auto plan before starting billing."}</p>
-                    ) : (
-                      <>
-                        <p id="monthly-checkout-detail">
-                          {monthlyCheckoutAmount
-                            ? `${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} each month.`
-                            : "Set the monthly premium on the auto policy before starting checkout."}
-                        </p>
-                        <button type="button" className="btn-primary" onClick={startMonthlyBilling} disabled={billingActionLoading} aria-describedby="monthly-checkout-detail">
-                          {confirmedAutoBilling.status ? "Start New Auto Monthly Billing" : "Collect First Payment & Start Auto Billing"}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  <div className="billing-choice">
-                    <h3>Separate payment</h3>
-                    <p id="one-time-checkout-detail">Enter a separate amount. This does not start or change monthly billing.</p>
-                    <button type="button" className="btn-outline" onClick={chargeCustomerNow} disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId} aria-describedby="one-time-checkout-detail">
-                      One-Time Auto Charge
+            {!billingAuto && !showBuildBilling && <div className="card-body empty-state">No Auto or Build policy is available for billing.</div>}
+            {confirmedAutoBilling?.combined && !showBuildBilling && (
+              <div className="card-body"><BillingNotice>Auto and Build share one subscription. Open the matching Build record to review combined billing.</BillingNotice></div>
+            )}
+            {billingAuto && !confirmedAutoBilling?.combined && (
+              <BillingPanel
+                id="auto-billing-title"
+                title="Auto Coverage billing"
+                testMode={billingAuto.stripeMode?.trim().toLowerCase() === "test"}
+                actions={<button type="button" className={billingSecondary} onClick={syncStripePayments} disabled={syncPaymentsLoading}>{syncPaymentsLoading ? "Syncing..." : "Sync payments"}</button>}
+              >
+                <BillingSummary rows={[
+                  ["Status", <BillingStatus status={confirmedAutoBilling?.cancelAtPeriodEnd ? "Ends at period close"
+                    : confirmedAutoBilling?.status || (confirmedAutoBilling?.needsReview ? "Needs review" : billingAuto.billingStatus)} />],
+                  ["Monthly premium", billingAuto.monthlyPremium ? formatCurrency(billingAuto.monthlyPremium) : "Not set"],
+                  ["Last invoice", billingAuto.lastInvoiceStatus ? <BillingStatus status={billingAuto.lastInvoiceStatus} /> : "Not available"],
+                  ["Last payment", billingAuto.lastPaymentDate ? formatDateTime(billingAuto.lastPaymentDate) : "Not available"],
+                ]} />
+                <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <h4 className="font-semibold">Monthly billing</h4>
+                    <button type="button" className={billingPrimary} onClick={startMonthlyBilling}
+                      disabled={billingActionLoading || !confirmedAutoBilling || !!confirmedAutoBilling.subscriptionId || confirmedAutoBilling.needsReview || confirmedAutoBilling.canStart === false || !monthlyCheckoutAmount}
+                      aria-describedby="monthly-checkout-detail">
+                      Start Auto monthly billing
                     </button>
+                    <p id="monthly-checkout-detail" className="text-slate-600">
+                      {!confirmedAutoBilling ? (autoBillingError || "Checking Auto billing in Stripe...")
+                        : confirmedAutoBilling.subscriptionId
+                          ? (confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at the close of the current billing period." : "This Auto plan already has monthly billing set up.")
+                          : confirmedAutoBilling.canStart === false
+                            ? (confirmedAutoBilling.needsReview ? "Verify the existing Stripe billing before taking a payment." : "Activate the Auto plan before starting monthly billing.")
+                            : monthlyCheckoutAmount
+                              ? `Charge today: ${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} per month.`
+                              : "Save the monthly premium on the Auto policy before starting billing."}
+                    </p>
+                  </div>
+                  <div className="space-y-2 sm:border-l sm:border-slate-200 sm:pl-4">
+                    <h4 className="font-semibold">One-time payment</h4>
+                    <button type="button" className={billingSecondary} onClick={chargeCustomerNow}
+                      disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.needsReview || (confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId)}
+                      aria-describedby="one-time-checkout-detail">
+                      One-time Auto charge
+                    </button>
+                    <p id="one-time-checkout-detail" className="text-slate-600">
+                      {!confirmedAutoBilling ? (autoBillingError ? "Auto billing must be available before taking a payment." : "Waiting for Auto billing status.")
+                        : confirmedAutoBilling.needsReview ? "Verify the existing Stripe billing before taking a payment."
+                          : confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId ? "Activate the Auto plan before taking a payment."
+                            : "Charge a separate amount without starting or changing monthly billing."}
+                    </p>
                   </div>
                 </div>
-                <div className="card-body billing-layout">
-                  <Details
-                    rows={[
-                      ["Billing Status", confirmedAutoBilling?.cancelAtPeriodEnd
-                        ? "Ends at period close"
-                        : confirmedAutoBilling?.status || billingMeta.label],
-                      ["Monthly Premium", formatCurrency(billingAuto.monthlyPremium)],
-                      ["Stripe Mode", billingAuto.stripeMode || "-"],
-                      ["Last Invoice Status", billingAuto.lastInvoiceStatus || "-"],
-                      ["Last Payment Date", formatDateTime(billingAuto.lastPaymentDate)],
-                    ]}
-                  />
-                  <div className="payment-method">
-                    <h3>Stripe Record</h3>
-                    <p className="mono-text">Customer: {billingAuto.stripeCustomerId || "-"}</p>
-                    <p className="mono-text">Subscription: {confirmedAutoBilling?.subscriptionId || "-"}</p>
-                    <button className="link-button" onClick={updateCard} disabled={billingActionLoading}>
-                      Update card on file
-                    </button>
-                    <div className="action-stack">
-                      <button className="btn-outline" onClick={syncStripePayments} disabled={syncPaymentsLoading}>
-                        {syncPaymentsLoading ? "Syncing..." : "Sync Stripe Payments"}
-                      </button>
-                      {confirmedAutoBilling?.subscriptionId && (
-                        <button className="btn-outline" onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>
-                          Cancel Auto at Period End
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3">
+                  <button type="button" className={billingSecondary} onClick={updateCard} disabled={billingActionLoading}>Update card on file</button>
+                  {confirmedAutoBilling?.subscriptionId && (
+                    <button type="button" className={billingCancel} onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>Cancel Auto at period end</button>
+                  )}
                 </div>
                 <PaymentHistory rows={paymentHistoryRows} onViewReceipt={viewReceipt} />
-              </>
+                <details className="border-t border-slate-200 pt-3 text-slate-600">
+                  <summary className="cursor-pointer font-medium">Stripe record details</summary>
+                  <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+                    <div><dt>Customer ID</dt><dd className="break-all font-mono">{billingAuto.stripeCustomerId || "Not available"}</dd></div>
+                    <div><dt>Subscription ID</dt><dd className="break-all font-mono">{confirmedAutoBilling?.subscriptionId || "Not available"}</dd></div>
+                  </dl>
+                </details>
+              </BillingPanel>
             )}
-            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} />}
+            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} savedPremiumCents={storedBuildPremiumCents(primaryBuild.buildMonthlyPremiumCents)} />}
           </section>
 
           <section className="card" id="profile-activity">
@@ -2096,43 +2169,30 @@ export default function CustomerProfilePage() {
           white-space: pre-wrap;
         }
 
-        .billing-layout {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-          gap: 1rem;
+        .contact-card .card-header {
+          flex-wrap: wrap;
+          row-gap: 0.5rem;
+          padding-block: 0.65rem;
         }
 
-        .billing-checkouts {
-          border-bottom: 1px solid var(--border-subtle);
+        .contact-card .card-body {
+          padding-block: 0.75rem;
         }
 
-        .billing-choice {
-          display: flex;
-          flex-direction: column;
-          align-items: flex-start;
-          gap: 0.45rem;
+        .contact-card .details-list {
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+          gap: 0.75rem 1.25rem;
         }
 
-        .billing-choice h3,
-        .billing-choice p {
-          margin: 0;
+        .contact-card .details-list div {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 0.1rem;
         }
 
-        .billing-choice h3 {
-          font-size: 0.95rem;
+        .contact-card .details-list dd {
+          overflow-wrap: anywhere;
         }
 
-        .billing-choice p {
-          color: var(--text-muted);
-          font-size: 0.85rem;
-        }
-
-        .billing-choice button {
-          margin-top: auto;
-          text-align: left;
-        }
-
-        .payment-history-scroll,
         .activity-log-scroll {
           max-height: 360px;
           overflow: auto;
@@ -2236,7 +2296,40 @@ export default function CustomerProfilePage() {
           padding: 0;
         }
 
-        .status-pill,
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button) {
+          border-radius: 0.375rem;
+          padding: 0.5rem 0.75rem;
+          font-weight: 600;
+          max-width: 100%;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.15);
+          transition: filter 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):enabled:hover {
+          filter: brightness(0.88);
+          box-shadow: 0 2px 5px rgba(15, 23, 42, 0.24);
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):enabled:active {
+          transform: translateY(1px);
+          box-shadow: none;
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):focus-visible {
+          outline: 2px solid #2563eb;
+          outline-offset: 2px;
+        }
+
+        .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline):not(.crm-header-left button):disabled {
+          box-shadow: none;
+          filter: none;
+          transform: none;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .crm-page button:is(.btn-primary, .btn-secondary, .btn-outline) { transition: none; }
+        }
+
         .coverage-pill {
           border-radius: 999px;
           display: inline-flex;
@@ -2245,24 +2338,16 @@ export default function CustomerProfilePage() {
           padding: 0.18rem 0.6rem;
         }
 
-        .coverage-active,
-        .status-active {
+        .coverage-active {
           background: #dbeafe;
           color: #1d4ed8;
         }
 
-        .coverage-inactive,
-        .status-neutral {
+        .coverage-inactive {
           background: #e5e7eb;
           color: #374151;
         }
 
-        .status-warning {
-          background: #fef9c3;
-          color: #854d0e;
-        }
-
-        .status-error,
         .notice-error {
           background: #fee2e2;
           color: #991b1b;
@@ -2296,8 +2381,7 @@ export default function CustomerProfilePage() {
             text-align: left;
           }
 
-          .grid-two,
-          .billing-layout {
+          .grid-two {
             grid-template-columns: minmax(0, 1fr);
           }
 
@@ -2382,18 +2466,57 @@ function Input({
   onChange,
   type = "text",
   placeholder,
+  inputMode,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
   placeholder?: string;
+  inputMode?: "decimal";
 }) {
   return (
     <label className="field">
       <span>{label}</span>
-      <input type={type} placeholder={placeholder} value={value || ""} onChange={(event) => onChange(event.target.value)} />
+      <input type={type} inputMode={inputMode} placeholder={placeholder} value={value || ""} onChange={(event) => onChange(event.target.value)} />
     </label>
+  );
+}
+
+function BuildSelect({ label, value, options, onChange }: {
+  label: string; value: string; options: [string, string][]; onChange: (value: string) => void;
+}) {
+  const known = options.find(([key, text]) => value === key || value.trim().toLowerCase() === text.toLowerCase());
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <select value={known?.[0] || value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">Not set</option>
+        {value && !known && <option value={value}>Saved: {value}</option>}
+        {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function BuildDocuments({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const selected = value.split(",").map((part) => part.trim()).filter(Boolean);
+  const legacy = selected.filter((item) => !BUILD_DOCUMENTS.includes(item));
+  return (
+    <details className="field">
+      <summary className="cursor-pointer">Documentation: {selected.length ? `${selected.length} selected` : "Not set"}</summary>
+      <div className="mt-2 grid gap-2">
+        {[...BUILD_DOCUMENTS, ...new Set(legacy)].map((item) => (
+          <label key={item} className="flex items-center gap-2">
+            <input type="checkbox" checked={selected.includes(item)} onChange={(event) => {
+              const next = event.target.checked ? [...selected, item] : selected.filter((entry) => entry !== item);
+              onChange(next.join(", "));
+            }} />
+            {BUILD_DOCUMENTS.includes(item) ? item : `Saved: ${item}`}
+          </label>
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -2463,46 +2586,19 @@ function PaymentHistory({
   rows: UiPaymentRow[];
   onViewReceipt: (url?: string) => void;
 }) {
-  return (
-    <div className="card-body payment-history-scroll">
-      <table className="crm-table">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Amount</th>
-            <th>Method</th>
-            <th>Status</th>
-            <th>Receipt</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr>
-              <td colSpan={5}>No Stripe payment history has been synced yet.</td>
-            </tr>
-          ) : (
-            rows.map((row, index) => (
-              <tr key={`${row.date}-${row.eventType}-${index}`}>
-                <td>{row.date}</td>
-                <td>{row.amount}</td>
-                <td>{row.method}</td>
-                <td>
-                  <span className={row.statusClass}>{row.status}</span>
-                </td>
-                <td>
-                  <button
-                    className="link-button"
-                    onClick={() => onViewReceipt(row.receiptUrl)}
-                    disabled={!row.receiptUrl}
-                  >
-                    {row.receiptUrl ? "View Receipt" : "No Receipt"}
-                  </button>
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
+  return <BillingHistory
+    title="Auto payment history"
+    headers={["Date", "Amount", "Method", "Status", "Receipt"]}
+    rows={rows.map((row, index) => ({
+      id: `${row.date}-${row.eventType}-${index}`,
+      cells: [
+        row.date,
+        row.amount,
+        row.method,
+        <BillingStatus status={row.status} />,
+        row.receiptUrl ? <button type="button" className="font-semibold text-blue-700 underline" onClick={() => onViewReceipt(row.receiptUrl)}>View receipt</button> : <span className="text-slate-500">Unavailable</span>,
+      ],
+    }))}
+    empty="No Stripe payment history has been synced yet."
+  />;
 }
