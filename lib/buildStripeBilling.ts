@@ -52,7 +52,11 @@ export async function startBuildTestCheckout(
   }
   let previous: Stripe.Checkout.Session | undefined;
   for await (const session of stripe.checkout.sessions.list({ customer, limit: 100 })) {
-    if (Boolean(session.livemode) === live && isBuildBillingTag(session.metadata, key)) { previous = session; break; }
+    if (Boolean(session.livemode) !== live || !isBuildBillingTag(session.metadata, key)) continue;
+    if (!live && session.mode === "payment" && session.status === "open") {
+      throw new BuildBillingError("A separate Build payment is still open. Resolve it before starting monthly checkout.");
+    }
+    if (session.mode === "subscription" && !previous) previous = session;
   }
   if (previous?.status === "open") {
     if (!previous.url || previous.amount_total !== cents) {

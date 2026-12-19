@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { buildPremiumCents } from "@/lib/buildBillingTest";
 import { BillingHistory, BillingNotice, BillingPanel, BillingStatus, BillingSummary, billingCancel, billingPrimary, billingSecondary } from "./BillingPanel";
 
 type BuildPaymentInvoice = { id: string; amountPaid: number; currency: string; status: string | null; created: number };
@@ -11,6 +12,8 @@ type BuildBillingState = {
   premiumCents: number | null; status: string | null; pendingCancel: boolean;
   nextBillingAt: number | null; canStart: boolean; canCancel: boolean;
   invoices: BuildPaymentInvoice[];
+  canOneTime?: boolean; oneTimeReason?: string;
+  oneTimePayments?: Array<{ id: string; amountPaid: number; currency: string; paidAt: number; invoiceUrl: string | null }>;
 };
 
 const money = (cents: number, currency = "usd") =>
@@ -23,7 +26,7 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
   const [state, setState] = useState<BuildBillingState>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | "one_time" | null>(null);
   const cents = state?.premiumCents ?? null;
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -52,14 +55,27 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
     return () => controller.abort();
   }, [load, savedPremiumCents]);
 
-  async function run(action: "checkout" | "cancel") {
+  async function run(action: "checkout" | "cancel" | "one_time") {
     if (busy) return;
     if (action === "checkout" && (!state?.canStart || !cents)) return;
     if (action === "cancel" && !state?.canCancel) return;
+    if (action === "one_time" && (!state?.canOneTime || state.live || state.legacy || !email || !vin)) return;
     const subject = name || "This customer";
+    let amountCents: number | undefined;
+    if (action === "one_time") {
+      const entered = window.prompt("Enter the one-time Build charge amount in dollars (example: 75 or 125.50)");
+      if (entered === null) return;
+      amountCents = buildPremiumCents(entered) ?? undefined;
+      if (amountCents === undefined) {
+        setError("Enter a valid one-time Build amount of at least $0.50, with at most two decimal places.");
+        return;
+      }
+    }
     const message = action === "checkout" && cents
       ? `${subject}: ${money(cents)} at Build checkout, then ${money(cents)} every month. This does not change Auto billing. ${state?.live ? "Open LIVE checkout? Completing it will charge the customer." : "Open Stripe test checkout?"}`
-      : "End the Build subscription at the end of its current billing period? This does not cancel Auto.";
+      : action === "one_time" && amountCents !== undefined
+        ? `${subject}: Open Stripe test checkout for a one-time Build payment of ${money(amountCents)}? This does not start or change monthly billing or touch Auto.`
+        : "End the Build subscription at the end of its current billing period? This does not cancel Auto.";
     if (!window.confirm(message)) return;
 
     setError("");
@@ -69,11 +85,11 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
       const res = await fetch("/api/agent/build-billing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { expectedPremiumCents: cents } : {}) }),
+        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { expectedPremiumCents: cents } : {}), ...(action === "one_time" ? { amountCents } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be updated.");
-      if (action === "checkout" && data.url) {
+      if ((action === "checkout" || action === "one_time") && data.url) {
         window.location.assign(data.url);
       } else if (action === "cancel") {
         await load();
@@ -129,12 +145,15 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
           </div>
           <div className="space-y-2 sm:border-l sm:border-slate-200 sm:pl-4">
             <h4 className="font-semibold">One-time payment</h4>
-            <button type="button" className={billingSecondary} disabled aria-describedby="build-one-time-detail">
-              One-time Build charge
+            <button type="button" className={billingSecondary} onClick={() => void run("one_time")}
+              disabled={busy !== null || !state?.canOneTime || state.live || !!state.legacy || !email || !vin}
+              aria-describedby="build-one-time-detail">
+              {busy === "one_time" ? "Opening test checkout..." : "One-time Build charge"}
             </button>
             <p id="build-one-time-detail" className="text-slate-600">
               {combined ? "Separate charges are not available for this combined subscription."
-                : "One-time Build payments aren't supported yet. Don't use Auto billing to charge for Build."}
+                : state?.canOneTime ? "Enter a separate amount for Build. This does not start or change monthly billing."
+                  : state?.oneTimeReason || "One-time Build checkout is available only in the dedicated Stripe test environment."}
             </p>
           </div>
       </div>
@@ -153,6 +172,16 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
           }))}
           empty="No invoices have been recorded yet."
         />
+        {(state.canOneTime || !!state.oneTimePayments?.length) && <BillingHistory
+          title="One-time Build payment history"
+          headers={["Paid on", "Amount paid", "Status", "Invoice"]}
+          rows={(state.oneTimePayments || []).map((payment) => ({
+            id: payment.id,
+            cells: [date(payment.paidAt), money(payment.amountPaid, payment.currency), <BillingStatus status="Paid" />,
+              payment.invoiceUrl ? <a className="underline" href={payment.invoiceUrl} target="_blank" rel="noreferrer">Open invoice</a> : "Not available"],
+          }))}
+          empty="No one-time Build payments have been recorded."
+        />}
       </>}
     </BillingPanel>
   );

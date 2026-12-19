@@ -102,7 +102,7 @@ test("Build can start while Auto is already active, with its own premium and che
 
 test("Build checkout reuses its open session and refuses another for a different amount", async () => {
   const f = fixture();
-  f.sessions.push({ id: "cs_open", status: "open", metadata: buildMetadata, url: "https://checkout.stripe.com/open", amount_total: 3700 } as unknown as Stripe.Checkout.Session);
+  f.sessions.push({ id: "cs_open", mode: "subscription", status: "open", metadata: buildMetadata, url: "https://checkout.stripe.com/open", amount_total: 3700 } as unknown as Stripe.Checkout.Session);
   assert.equal(await startBuildTestCheckout(f.stripe, details), "https://checkout.stripe.com/open");
   await assert.rejects(startBuildTestCheckout(f.stripe, { ...details, cents: 4200 }), /already open/);
   assert.equal(f.requests.length, 0);
@@ -110,7 +110,7 @@ test("Build checkout reuses its open session and refuses another for a different
 
 test("A completed Build checkout and a current Build subscription both block duplicate billing", async () => {
   const f = fixture();
-  f.sessions.push({ id: "cs_completed", status: "complete", metadata: buildMetadata, subscription: "sub_build" } as unknown as Stripe.Checkout.Session);
+  f.sessions.push({ id: "cs_completed", mode: "subscription", status: "complete", metadata: buildMetadata, subscription: "sub_build" } as unknown as Stripe.Checkout.Session);
   await assert.rejects(startBuildTestCheckout(f.stripe, details), /has completed/);
   f.plans.push(subscription("sub_build", "past_due", buildMetadata));
   await assert.rejects(startBuildTestCheckout(f.stripe, details), /already exists/);
