@@ -1143,7 +1143,7 @@ export default function CustomerProfilePage() {
   }
 
   async function startMonthlyBilling() {
-    if (!confirmedAutoBilling || confirmedAutoBilling.subscriptionId || confirmedAutoBilling.combined || confirmedAutoBilling.canStart === false) return;
+    if (!confirmedAutoBilling || confirmedAutoBilling.subscriptionId || confirmedAutoBilling.combined || confirmedAutoBilling.needsReview || confirmedAutoBilling.canStart === false) return;
     const premium = String(profile?.billingAuto?.monthlyPremium || "").trim();
     if (!monthlyCheckoutAmount) {
       alert("Save a monthly premium of at least $0.50 before starting billing.");
@@ -1170,6 +1170,9 @@ export default function CustomerProfilePage() {
   }
 
   async function chargeCustomerNow() {
+    if (!confirmedAutoBilling || confirmedAutoBilling.combined || confirmedAutoBilling.needsReview ||
+        (confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId)) return;
+
     const input = window.prompt(
       "Enter the one-time charge amount in dollars (example: 75 or 125.50)"
     );
@@ -1938,31 +1941,35 @@ export default function CustomerProfilePage() {
                 <div className="grid min-w-0 gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <h4 className="font-semibold">Monthly billing</h4>
-                    {!confirmedAutoBilling ? (
-                      autoBillingError ? <BillingNotice tone="error">{autoBillingError}</BillingNotice> : <p role="status" className="text-slate-600">Checking Auto billing in Stripe...</p>
-                    ) : confirmedAutoBilling.subscriptionId ? (
-                      <p className="text-slate-600">{confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at the close of the current billing period." : "This Auto plan already has monthly billing set up."}</p>
-                    ) : confirmedAutoBilling.canStart === false ? (
-                      <BillingNotice>{confirmedAutoBilling.needsReview ? "Verify this older record's existing Stripe billing before taking a payment." : "Activate the Auto plan before starting monthly billing."}</BillingNotice>
-                    ) : (
-                      <>
-                        <p id="monthly-checkout-detail" className="text-slate-600">
-                          {monthlyCheckoutAmount
-                            ? `Charge today: ${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} per month.`
-                            : "Save the monthly premium on the Auto policy before starting billing."}
-                        </p>
-                        <button type="button" className={billingPrimary} onClick={startMonthlyBilling} disabled={billingActionLoading || !monthlyCheckoutAmount} aria-describedby="monthly-checkout-detail">
-                          Start Auto monthly billing
-                        </button>
-                      </>
-                    )}
+                    <button type="button" className={billingPrimary} onClick={startMonthlyBilling}
+                      disabled={billingActionLoading || !confirmedAutoBilling || !!confirmedAutoBilling.subscriptionId || confirmedAutoBilling.needsReview || confirmedAutoBilling.canStart === false || !monthlyCheckoutAmount}
+                      aria-describedby="monthly-checkout-detail">
+                      Start Auto monthly billing
+                    </button>
+                    <p id="monthly-checkout-detail" className="text-slate-600">
+                      {!confirmedAutoBilling ? (autoBillingError || "Checking Auto billing in Stripe...")
+                        : confirmedAutoBilling.subscriptionId
+                          ? (confirmedAutoBilling.cancelAtPeriodEnd ? "Auto billing ends at the close of the current billing period." : "This Auto plan already has monthly billing set up.")
+                          : confirmedAutoBilling.canStart === false
+                            ? (confirmedAutoBilling.needsReview ? "Verify the existing Stripe billing before taking a payment." : "Activate the Auto plan before starting monthly billing.")
+                            : monthlyCheckoutAmount
+                              ? `Charge today: ${monthlyCheckoutAmount} at checkout, then ${monthlyCheckoutAmount} per month.`
+                              : "Save the monthly premium on the Auto policy before starting billing."}
+                    </p>
                   </div>
                   <div className="space-y-2 sm:border-l sm:border-slate-200 sm:pl-4">
                     <h4 className="font-semibold">One-time payment</h4>
-                    <p id="one-time-checkout-detail" className="text-slate-600">Charge a separate amount without starting or changing monthly billing.</p>
-                    <button type="button" className={billingSecondary} onClick={chargeCustomerNow} disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId} aria-describedby="one-time-checkout-detail">
+                    <button type="button" className={billingSecondary} onClick={chargeCustomerNow}
+                      disabled={billingActionLoading || !confirmedAutoBilling || confirmedAutoBilling.needsReview || (confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId)}
+                      aria-describedby="one-time-checkout-detail">
                       One-time Auto charge
                     </button>
+                    <p id="one-time-checkout-detail" className="text-slate-600">
+                      {!confirmedAutoBilling ? (autoBillingError ? "Auto billing must be available before taking a payment." : "Waiting for Auto billing status.")
+                        : confirmedAutoBilling.needsReview ? "Verify the existing Stripe billing before taking a payment."
+                          : confirmedAutoBilling.canStart === false && !confirmedAutoBilling.subscriptionId ? "Activate the Auto plan before taking a payment."
+                            : "Charge a separate amount without starting or changing monthly billing."}
+                    </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3">
