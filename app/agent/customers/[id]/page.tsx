@@ -1495,31 +1495,37 @@ export default function CustomerProfilePage() {
               <p className="meta-text">Dashboard / Customers / {display.name || "Customer"}</p>
             </div>
           </div>
-          <div className="crm-header-right">
-            <button className="btn-secondary" onClick={addNote} disabled={saving === "note"}>
-              Add Note
-            </button>
-            {profile.hasAuto && auto && (
-              <button
-                className="btn-secondary"
-                onClick={generateAutoCoveragePacket}
-                disabled={saving === "auto-document"}
-              >
-                {saving === "auto-document" ? "Generating..." : "Generate Auto Declarations"}
+          <div id="profile-coverage" aria-label="Coverage controls" role="group" className="crm-header-right min-w-0 w-full justify-center sm:w-auto">
+            {profile.hasAuto ? (
+              <button className="btn-outline" onClick={deactivateAuto}>
+                Deactivate Auto Coverage
+              </button>
+            ) : (
+              <button className="btn-primary" onClick={() => manageInterest("auto")} disabled={saving === "add-auto"}>
+                {profile.auto ? "Open Auto Setup" : "Add Auto Interest"}
               </button>
             )}
-            {primaryBuild && isCoverageCustomer("build", primaryBuild) && (
+
+            {primaryBuild && isCoverageCustomer("build", primaryBuild) ? (
+              (
+                <button className="btn-outline" onClick={() => deactivateBuild(primaryBuild)}>
+                  Deactivate Build Coverage
+                </button>
+              )
+            ) : (
               <button
-                className="btn-secondary"
-                onClick={generateBuildProtectionPacket}
-                disabled={saving === "build-document"}
+                className="btn-primary"
+                onClick={() => manageInterest("build")}
+                disabled={!auto || saving === "add-build"}
               >
-                {saving === "build-document" ? "Generating..." : "Generate Build Protection"}
+                {primaryBuild ? "Open Build Setup" : "Add Build Interest"}
               </button>
             )}
-            <button className="btn-primary" onClick={openContactEditor}>
-              Edit Contact
-            </button>
+
+
+            {!auto && !primaryBuild && (
+              <p className="meta-text">No coverage records are available to manage.</p>
+            )}
           </div>
         </header>
 
@@ -1683,49 +1689,12 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <CardActions>
-                <button className="link-button" onClick={openContactEditor}>
+                <button className="btn-secondary" onClick={openContactEditor}>
                   Edit contact details
                 </button>
               </CardActions>
             </section>
 
-            <section className="card" id="profile-coverage">
-              <div className="card-header">
-                <h2>Coverage Controls</h2>
-              </div>
-              <div className="card-body action-stack">
-                {profile.hasAuto ? (
-                  <button className="btn-outline" onClick={deactivateAuto}>
-                    Deactivate Auto Coverage
-                  </button>
-                ) : (
-                  <button className="btn-primary" onClick={() => manageInterest("auto")} disabled={saving === "add-auto"}>
-                    {profile.auto ? "Open Auto Setup" : "Add Auto Interest"}
-                  </button>
-                )}
-
-                {primaryBuild && isCoverageCustomer("build", primaryBuild) ? (
-                  (
-                    <button className="btn-outline" onClick={() => deactivateBuild(primaryBuild)}>
-                      Deactivate Build Coverage
-                    </button>
-                  )
-                ) : (
-                  <button
-                    className="btn-primary"
-                    onClick={() => manageInterest("build")}
-                    disabled={!auto || saving === "add-build"}
-                  >
-                    {primaryBuild ? "Open Build Setup" : "Add Build Interest"}
-                  </button>
-                )}
-
-
-                {!auto && !primaryBuild && (
-                  <p className="meta-text">No coverage records are available to manage.</p>
-                )}
-              </div>
-            </section>
           </section>
 
           <section className="card">
