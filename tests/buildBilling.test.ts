@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type Stripe from "stripe";
 import { billingInvoiceSubscriptionId, billingPreviewMisconfigured, BUILD_BILLING_TAG, buildBillingTestEnabled, buildPremiumCents, isBuildBillingEvent, isBuildBillingInvoice } from "../lib/buildBillingTest";
 import { findAutoTestBilling, findLatestAutoTestCheckout, ownsAutoTestSubscription } from "../lib/autoStripeBillingTest";
-import { AUTO_BILLING_TAG, classifyLiveSubscriptions, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "../lib/liveBuildBilling";
+import { AUTO_BILLING_TAG, classifyLiveSubscriptions, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, liveCancelScope, livePlanState, liveStripeOutsideProduction } from "../lib/liveBuildBilling";
 import { getSharedBillingTestCustomer, readBuildTestBilling, startBuildTestCheckout } from "../lib/buildStripeBilling";
 
 const email = "agent-test@example.test";
@@ -291,4 +291,25 @@ test("a live Build checkout creates a separate Stripe subscription without repla
   assert.equal(auto.items.data[0].price.unit_amount, 8900);
   assert.equal(auto.status, "active");
   assert.match(f.requests[0].options.idempotencyKey!, /^live:/);
+});
+
+
+test("one Cancel action for the actual Stripe subscription, including combined and older records", () => {
+  const customer = { id: "cus_test", livemode: true } as Stripe.Customer;
+  const auto = {id: 8, email, status:"Won", stripeSubscriptionId:"sub_old"};
+  const build = {id: 9, email, status:"Active", buildBillingKey: buildKey};
+  const old = {...subscription("sub_old", "active", {}), livemode: true};
+  const a = {...subscription("sub_auto", "active", {[AUTO_BILLING_TAG]:"1", leadId:"8"}), livemode:true};
+  const b = {...subscription("sub_build", "active", buildMetadata), livemode:true};
+  const group = {autos:[auto],builds:[build]};
+  const state = {customer,group,current:old,legacy:true,combined:true};
+  assert.equal(liveCancelScope("auto", {...state,record:auto}), undefined);
+  assert.equal(liveCancelScope("build", {...state,record:build}), "combined");
+  assert.equal(liveCancelScope("build", {...state,record:build,current:{...old,cancel_at_period_end:true}}), undefined);
+  assert.equal(liveCancelScope("build", {...state,record:build,customer:undefined}), undefined);
+  assert.equal(liveCancelScope("auto", {...state,record:auto,combined:false}), "subscription");
+  assert.equal(liveCancelScope("build", {...state,record:build,combined:false}), "subscription");
+  assert.equal(liveCancelScope("auto", {...state,record:auto,current:a,combined:false,legacy:false}), "auto");
+  assert.equal(liveCancelScope("build", {...state,record:build,current:b,combined:false,legacy:false}), "build");
+  assert.equal(liveCancelScope("build", {...state,record:build,current:a,combined:false,legacy:false}), undefined);
 });

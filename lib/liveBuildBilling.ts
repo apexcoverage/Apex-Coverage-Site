@@ -105,6 +105,22 @@ export function classifyLiveSubscriptions(plans: Stripe.Subscription[], group: B
   return { current: active[0] || shared, own, legacy: Boolean(shared), combined: combined && Boolean(shared) };
 }
 
+// A cancellation ends exactly one Stripe subscription. An untagged subscription
+// needs whole-subscription wording even if only one local coverage row is active.
+export function liveCancelScope(kind: BillingKind, state: {
+  current?: Stripe.Subscription; customer?: Stripe.Customer; legacy: boolean; combined: boolean;
+  record: BillingRecord; group: BillingRecords;
+}): "combined" | "subscription" | BillingKind | undefined {
+  const plan = state.current;
+  if (!state.customer || !plan || !plan.livemode || billingStripeId(plan.customer) !== state.customer.id ||
+      plan.cancel_at_period_end || buildSubscriptionCanRestart(plan.status) || !isCoverageCustomer(kind, state.record)) return;
+  if (state.combined) return kind === "build" ? "combined" : undefined;
+  if (state.legacy) return "subscription";
+  if (kind === "auto") return ownsTaggedAuto(plan, state.record) ? "auto" : undefined;
+  if (state.record.buildBillingKey && isBuildBillingTag(plan.metadata, state.record.buildBillingKey) &&
+      !plan.metadata?.[AUTO_BILLING_TAG] && !state.group.autos.some(row => row.stripeSubscriptionId === plan.id)) return "build";
+}
+
 export function ownsTaggedAuto(plan: Stripe.Subscription, record: BillingRecord) {
   return Boolean(plan.metadata?.[AUTO_BILLING_TAG] && !isBuildBillingTag(plan.metadata) &&
     (plan.id === record.stripeSubscriptionId || plan.metadata.leadId === String(record.id)));

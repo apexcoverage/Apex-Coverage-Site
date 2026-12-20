@@ -7,7 +7,7 @@ import { assertNoAmbiguousBuildTestSubscription, buildOneTimeTestEnabled, readBu
 import { buildBillingEmail, buildBillingTestEnabled, storedBuildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
 import { BuildBillingError, findBuildSubscriptions, getSharedBillingTestCustomer, readBuildInvoiceHistory, readBuildTestBilling, startBuildTestCheckout } from "@/lib/buildStripeBilling";
 import { requireEmployeeApi } from "@/lib/internalAuth";
-import { checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
+import { checkLegacyCheckout, getLiveStripeCustomer, liveCancelScope, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,12 +24,6 @@ const idOf = (value: unknown) => {
   const id = Number(value);
   return Number.isSafeInteger(id) && id >= 2 ? id : null;
 };
-
-function canCancelLegacyBuild(state: Awaited<ReturnType<typeof livePlanState>>) {
-  return Boolean(state.legacy && !state.combined && state.current &&
-    state.group.builds.filter((row) => row.billingTrack !== "separate" && isCoverageCustomer("build", row)).length === 1 &&
-    isCoverageCustomer("build", state.record));
-}
 
 async function buildRecord(id: number, live: boolean, attrs: Record<string, unknown> = {}) {
   const result = await (live ? agentBuildBillingLive : agentBuildBillingTest)({ id, mode: "read", ...attrs });
@@ -53,30 +47,33 @@ export async function GET(request: Request) {
     const { rows } = await agentListBuildReviews();
     const sample = rows?.find((row: { id: number }) => row.id === id);
     if (!sample) return json({ ok: false, error: "Build sample not found." }, 404);
-    const activeSampleSubscription = (id === 4 || id === 5) && isCoverageCustomer("build", sample);
+    const activeSampleSubscription = (id === 4 || id === 5 || id === 11) && isCoverageCustomer("build", sample);
     return json({ ok: true, live: false, sample: true, premiumCents: storedBuildPremiumCents(sample.buildMonthlyPremiumCents),
       status: activeSampleSubscription ? "active" : null, pendingCancel: false, nextBillingAt: null,
       canStart: false, canCancel: activeSampleSubscription, canUpdateCard: activeSampleSubscription, invoices: [],
+      ...(id === 11 && activeSampleSubscription ? { legacy: "combined", cancelScope: "combined" } : {}),
       canOneTime: false, oneTimeReason: "Billing is disabled in the sample preview.", oneTimePayments: [] });
   }
   const live = liveBuildBillingEnabled();
   if (!live && !buildBillingTestEnabled()) return json({ ok: false, error: "Build billing is disabled." }, 404);
 
   try {
-    const record = await buildRecord(id, live);
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
     let needsReview = false;
     let canUpdateCard = false;
+    let verifiedCancelScope: ReturnType<typeof liveCancelScope>;
     if (live) {
       const selected = await livePlanState(stripe, await agentLiveBillingRecords(), "build", id);
       needsReview = selected.needsReview;
       canUpdateCard = Boolean(selected.customer);
+      verifiedCancelScope = liveCancelScope("build", selected);
       if (selected.legacy && selected.current) {
         return json({ ok: true, ...await readBuildInvoiceHistory(stripe, [selected.current]), live: true,
-          canStart: false, canCancel: canCancelLegacyBuild(selected) && !selected.current.cancel_at_period_end, canOneTime: false, canUpdateCard, legacy: selected.combined ? "combined" : "build",
+          canStart: false, canCancel: Boolean(liveCancelScope("build", selected)), cancelScope: liveCancelScope("build", selected), canOneTime: false, canUpdateCard, legacy: selected.combined ? "combined" : "build",
           premiumCents: selected.current.items.data.length === 1 ? selected.current.items.data[0]?.price.unit_amount : null });
       }
     }
+    const record = await buildRecord(id, live);
     const state = record.key && record.customerId
       ? await readBuildTestBilling(stripe, record.customerId, record.key, live)
       : { status: null, pendingCancel: false, nextBillingAt: null, subscriptionPremiumCents: null, canStart: true, canCancel: false, subscriptionId: undefined, invoices: [] };
@@ -102,6 +99,7 @@ export async function GET(request: Request) {
     }
     return json({
       ok: true, ...state, live, canOneTime, oneTimeReason, oneTimePayments, canUpdateCard,
+      canCancel: state.canCancel && (!live || !!verifiedCancelScope), cancelScope: verifiedCancelScope || (live ? undefined : "build"),
       canStart: state.canStart && !needsReview && isCoverageCustomer("build", record),
       needsReview,
       premiumCents: state.canStart ? storedBuildPremiumCents(record.premiumCents) : state.subscriptionPremiumCents,
@@ -137,8 +135,17 @@ export async function POST(request: Request) {
   }
 
   try {
-    const record = await buildRecord(id, live);
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+    if (live && body.action === "cancel") {
+      const selected = await livePlanState(stripe, await agentLiveBillingRecords(), "build", id);
+      const scope = liveCancelScope("build", selected);
+      if (!scope || !selected.current || body.subscriptionId !== selected.current.id || body.cancelScope !== scope) {
+        throw new BuildBillingError("The subscription could not be verified or its billing changed. Refresh before canceling.");
+      }
+      await stripe.subscriptions.update(selected.current.id, { cancel_at_period_end: true });
+      return json({ ok: true });
+    }
+    const record = await buildRecord(id, live);
     const email = buildBillingEmail(body.email);
     const vin = typeof body.vin === "string" ? body.vin.trim().toUpperCase() : "";
     if (!email || !vin || record.email !== email || record.vin !== vin) {
@@ -158,13 +165,6 @@ export async function POST(request: Request) {
       return json({ ok: true, url: testUrl });
     }
     const liveState = live ? await livePlanState(stripe, await agentLiveBillingRecords(), "build", id) : undefined;
-    if (body.action === "cancel" && liveState?.legacy) {
-      if (!canCancelLegacyBuild(liveState) || !liveState.current || body.subscriptionId !== liveState.current.id) {
-        throw new BuildBillingError("This subscription is shared or could not be verified. No cancellation was made.");
-      }
-      await stripe.subscriptions.update(liveState.current.id, { cancel_at_period_end: true });
-      return json({ ok: true });
-    }
     if (liveState?.legacy) throw new BuildBillingError("This Build plan is already on the customer's existing subscription. No changes were made.");
     if (body.action === "cancel") {
       if (!record.key || !record.customerId) throw new BuildBillingError("No Build subscription is on file.");

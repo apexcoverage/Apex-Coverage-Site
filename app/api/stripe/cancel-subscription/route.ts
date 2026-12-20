@@ -3,7 +3,7 @@ import { requireEmployeeApi } from "@/lib/internalAuth";
 import Stripe from "stripe";
 import { billingPreviewMisconfigured, buildBillingTestEnabled, isBuildBillingTag, isTestStripeKey } from "@/lib/buildBillingTest";
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
-import { LiveBillingError, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
+import { LiveBillingError, liveBuildBillingEnabled, liveCancelScope, livePlanState, liveStripeOutsideProduction } from "@/lib/liveBuildBilling";
 import {
   agentReadAutoBillingLead,
   agentLiveBillingRecords,
@@ -60,7 +60,8 @@ export async function POST(req: Request) {
     const live = liveBuildBillingEnabled();
     if (live) {
       const state = await livePlanState(stripe, await agentLiveBillingRecords(), "auto", leadId);
-      if (state.combined || !state.current || stripeSubscriptionId !== state.current.id) {
+      const scope = liveCancelScope("auto", state);
+      if (!scope || !state.current || stripeSubscriptionId !== state.current.id || body?.cancelScope !== scope) {
         throw new LiveBillingError("No separate current Auto subscription matches this record. No cancellation was made.");
       }
       stripeSubscriptionId = state.current.id;

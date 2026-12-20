@@ -4,7 +4,7 @@ import { agentListLeads, agentLiveBillingRecords, agentReadAutoBillingLead, requ
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
 import { buildBillingTestEnabled } from "@/lib/buildBillingTest";
 import { requireEmployeeApi } from "@/lib/internalAuth";
-import { LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
+import { LiveBillingError, liveBuildBillingEnabled, liveCancelScope, livePlanState } from "@/lib/liveBuildBilling";
 import { agentReviewPreview } from "@/lib/agentPreview";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
@@ -20,7 +20,7 @@ export async function GET(req: Request) {
     const { rows } = await agentListLeads();
     const sample = rows?.find((row: { id: number }) => row.id === id);
     if (!sample || !isCoverageCustomer("auto", sample)) return NextResponse.json({ ok: false, error: "Active Auto sample not found." }, { status: 404 });
-    return NextResponse.json({ ok: true, sample: true, leadId: id, subscriptionId: "sample-auto-" + id, status: "active", cancelAtPeriodEnd: false, canStart: false }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ ok: true, sample: true, leadId: id, subscriptionId: "sample-auto-" + id, status: "active", cancelAtPeriodEnd: false, canStart: false, combined: id === 10 }, { headers: { "Cache-Control": "no-store" } });
   }
   const live = liveBuildBillingEnabled();
   if (!live && !buildBillingTestEnabled()) return NextResponse.json({ ok: false, error: "Auto billing is unavailable in this deployment." }, { status: 404 });
@@ -35,6 +35,7 @@ export async function GET(req: Request) {
         canStart: !state.current && !state.needsReview && isCoverageCustomer("auto", state.record),
         needsReview: state.needsReview,
         canUpdateCard: Boolean(state.customer),
+        cancelScope: liveCancelScope("auto", state), canCancel: Boolean(liveCancelScope("auto", state)),
       }, { headers: { "Cache-Control": "no-store" } });
     }
     const lead = await agentReadAutoBillingLead(id);
