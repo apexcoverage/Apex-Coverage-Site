@@ -4,7 +4,7 @@ import { agentLiveBillingRecords, agentReadAutoBillingLead, requireBillingPrevie
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
 import { buildBillingTestEnabled } from "@/lib/buildBillingTest";
 import { requireEmployeeApi } from "@/lib/internalAuth";
-import { canCancelLiveCoverageSubscription, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
+import { liveCancelScope, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
 export const runtime = "nodejs";
@@ -28,7 +28,7 @@ export async function GET(req: Request) {
         canStart: !state.current && !state.needsReview && isCoverageCustomer("auto", state.record),
         needsReview: state.needsReview,
         canUpdateCard: Boolean(state.customer),
-        canCancel: canCancelLiveCoverageSubscription("auto", state),
+        cancelScope: liveCancelScope("auto", state), canCancel: Boolean(liveCancelScope("auto", state)),
       }, { headers: { "Cache-Control": "no-store" } });
     }
     const lead = await agentReadAutoBillingLead(id);
