@@ -105,6 +105,20 @@ export function classifyLiveSubscriptions(plans: Stripe.Subscription[], group: B
   return { current: active[0] || shared, own, legacy: Boolean(shared), combined: combined && Boolean(shared) };
 }
 
+// Row status can change independently of a Stripe subscription. Older untagged
+// subscriptions are never eligible for one-product cancellation in the portal.
+export function canCancelLiveCoverageSubscription(kind: BillingKind, state: {
+  current?: Stripe.Subscription; legacy: boolean; combined: boolean;
+  record: BillingRecord; group: BillingRecords;
+}) {
+  const plan = state.current;
+  if (!plan || state.legacy || state.combined || buildSubscriptionCanRestart(plan.status) ||
+      !isCoverageCustomer(kind, state.record) || plan.items.has_more || plan.items.data.length !== 1) return false;
+  if (kind === "auto") return ownsTaggedAuto(plan, state.record);
+  return Boolean(state.record.buildBillingKey && isBuildBillingTag(plan.metadata, state.record.buildBillingKey) &&
+    !plan.metadata?.[AUTO_BILLING_TAG] && !state.group.autos.some((row) => row.stripeSubscriptionId === plan.id));
+}
+
 export function ownsTaggedAuto(plan: Stripe.Subscription, record: BillingRecord) {
   return Boolean(plan.metadata?.[AUTO_BILLING_TAG] && !isBuildBillingTag(plan.metadata) &&
     (plan.id === record.stripeSubscriptionId || plan.metadata.leadId === String(record.id)));

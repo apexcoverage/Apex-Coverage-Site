@@ -98,7 +98,8 @@ export async function readBuildTestBilling(stripe: Stripe, customer: string, key
 }
 
 export async function readBuildInvoiceHistory(stripe: Stripe, plans: Stripe.Subscription[]) {
-  const subscription = plans.find((plan) => !buildSubscriptionCanRestart(plan.status)) || plans[0];
+  const current = plans.filter((plan) => !buildSubscriptionCanRestart(plan.status));
+  const subscription = current[0] || plans[0];
   const invoiceGroups = await Promise.all(plans.slice(0, 3).map((plan) =>
     stripe.invoices.list({ subscription: plan.id, limit: 8 }),
   ));
@@ -108,7 +109,8 @@ export async function readBuildInvoiceHistory(stripe: Stripe, plans: Stripe.Subs
     nextBillingAt: subscription?.items.data[0]?.current_period_end || null,
     subscriptionPremiumCents: subscription?.items.data[0]?.price.unit_amount ?? null,
     canStart: !plans.some((plan) => !buildSubscriptionCanRestart(plan.status)),
-    canCancel: Boolean(subscription && !buildSubscriptionCanRestart(subscription.status) && !subscription.cancel_at_period_end),
+    canCancel: current.length === 1 && !current[0].cancel_at_period_end,
+    subscriptionId: current.length === 1 ? current[0].id : undefined,
     invoices: invoiceGroups.flatMap((group) => group.data).sort((a, b) => b.created - a.created).slice(0, 8)
       .map((invoice) => ({ id: invoice.id, status: invoice.status, amountPaid: invoice.amount_paid, currency: invoice.currency, created: invoice.created })),
   };

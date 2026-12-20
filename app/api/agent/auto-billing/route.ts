@@ -4,7 +4,7 @@ import { agentLiveBillingRecords, agentReadAutoBillingLead, requireBillingPrevie
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
 import { buildBillingTestEnabled } from "@/lib/buildBillingTest";
 import { requireEmployeeApi } from "@/lib/internalAuth";
-import { LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
+import { canCancelLiveCoverageSubscription, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
 export const runtime = "nodejs";
@@ -13,10 +13,10 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
-  const live = liveBuildBillingEnabled();
-  if (!live && !buildBillingTestEnabled()) return NextResponse.json({ ok: false, error: "Auto billing is unavailable in this deployment." }, { status: 404 });
   const id = Number(new URL(req.url).searchParams.get("leadId"));
   if (!Number.isSafeInteger(id) || id < 2) return NextResponse.json({ ok: false, error: "Select a valid Auto record." }, { status: 400 });
+  const live = liveBuildBillingEnabled();
+  if (!live && !buildBillingTestEnabled()) return NextResponse.json({ ok: false, error: "Auto billing is unavailable in this deployment." }, { status: 404 });
   try {
     await requireBillingPreviewSheet();
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
@@ -27,6 +27,8 @@ export async function GET(req: Request) {
         cancelAtPeriodEnd: Boolean(state.current?.cancel_at_period_end), combined: state.combined,
         canStart: !state.current && !state.needsReview && isCoverageCustomer("auto", state.record),
         needsReview: state.needsReview,
+        canUpdateCard: Boolean(state.customer),
+        canCancel: canCancelLiveCoverageSubscription("auto", state),
       }, { headers: { "Cache-Control": "no-store" } });
     }
     const lead = await agentReadAutoBillingLead(id);

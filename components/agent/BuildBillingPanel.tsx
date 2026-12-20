@@ -9,6 +9,9 @@ type BuildBillingState = {
   live: boolean;
   legacy?: "combined" | "build";
   needsReview?: boolean;
+  canUpdateCard?: boolean;
+  cancellationNeedsReview?: boolean;
+  subscriptionId?: string;
   premiumCents: number | null; status: string | null; pendingCancel: boolean;
   nextBillingAt: number | null; canStart: boolean; canCancel: boolean;
   invoices: BuildPaymentInvoice[];
@@ -20,13 +23,13 @@ const money = (cents: number, currency = "usd") =>
   new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100);
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleDateString("en-US");
 
-export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
-  id: number; name?: string; email?: string; vin?: string; savedPremiumCents: number | null;
+export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents, showCardAction = true }: {
+  id: number; name?: string; email?: string; vin?: string; savedPremiumCents: number | null; showCardAction?: boolean;
 }) {
   const [state, setState] = useState<BuildBillingState>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | "one_time" | null>(null);
+  const [busy, setBusy] = useState<"read" | "checkout" | "cancel" | "one_time" | "card" | null>(null);
   const cents = state?.premiumCents ?? null;
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -55,10 +58,30 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
     return () => controller.abort();
   }, [load, savedPremiumCents]);
 
+  async function updateCard() {
+    if (busy || !state?.canUpdateCard) return;
+    setBusy("card");
+    setError("");
+    try {
+      const res = await fetch("/api/stripe/customer-portal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, kind: "build" }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data.url) throw new Error(data?.error || "Could not open the card update page.");
+      window.location.assign(data.url);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not open the card update page.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function run(action: "checkout" | "cancel" | "one_time") {
     if (busy) return;
     if (action === "checkout" && (!state?.canStart || state.legacy || !email || !vin)) return;
-    if (action === "cancel" && !state?.canCancel) return;
+    if (action === "cancel" && (!state?.canCancel || state.pendingCancel || !state.subscriptionId || !email || !vin)) return;
     if (action === "one_time" && (!state?.canOneTime || state.live || state.legacy || !email || !vin)) return;
     const subject = name || "This customer";
     let amountCents: number | undefined;
@@ -97,7 +120,7 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
       const res = await fetch("/api/agent/build-billing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { expectedPremiumCents: cents, premium } : {}), ...(action === "one_time" ? { amountCents } : {}) }),
+        body: JSON.stringify({ buildId: id, action, email, vin, ...(action === "checkout" ? { expectedPremiumCents: cents, premium } : {}), ...(action === "one_time" ? { amountCents } : {}), ...(action === "cancel" ? { subscriptionId: state?.subscriptionId } : {}) }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error || "Build billing could not be updated.");
@@ -144,7 +167,7 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
           ["Billing period ends", state.nextBillingAt && !state.canStart ? date(state.nextBillingAt) : "Not available"],
         ]} />
       </>}
-      <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+      {!state?.legacy && <div className="grid min-w-0 gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <h4 className="font-semibold">Monthly billing</h4>
             <button type="button" className={billingPrimary} onClick={() => void run("checkout")}
@@ -167,11 +190,14 @@ export function BuildBillingPanel({ id, name, email, vin, savedPremiumCents }: {
                   : state?.oneTimeReason || "One-time Build checkout is available only in the dedicated Stripe test environment."}
             </p>
           </div>
-      </div>
+      </div>}
       {state && <>
-        {state.canCancel && (
-          <div className="border-t border-slate-200 pt-3">
-            <button type="button" className={billingCancel} onClick={() => void run("cancel")} disabled={busy !== null}>{busy === "cancel" ? "Scheduling cancellation..." : "Cancel Build at period end"}</button>
+        {combined && <BillingNotice>Stripe shows one older subscription for both coverages, not two separate subscriptions. To cancel only one coverage, review the billing setup before making changes.</BillingNotice>}
+        {(state.legacy === "build" || state.cancellationNeedsReview) && !state.pendingCancel && <BillingNotice>Verify in Stripe that this older or unmatched subscription bills only Build before canceling.</BillingNotice>}
+        {(showCardAction && state.canUpdateCard || state.canCancel) && (
+          <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3">
+            {showCardAction && state.canUpdateCard && <button type="button" className={billingSecondary} onClick={() => void updateCard()} disabled={busy !== null}>Update customer default card</button>}
+            {state.canCancel && <button type="button" className={billingCancel} onClick={() => void run("cancel")} disabled={busy !== null || state.pendingCancel || !state.subscriptionId || !email || !vin}>{busy === "cancel" ? "Scheduling cancellation..." : "Cancel Build at period end"}</button>}
           </div>
         )}
         <BillingHistory
