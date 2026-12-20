@@ -53,7 +53,7 @@ export async function GET(request: Request) {
     const { rows } = await agentListBuildReviews();
     const sample = rows?.find((row: { id: number }) => row.id === id);
     if (!sample) return json({ ok: false, error: "Build sample not found." }, 404);
-    const activeSampleSubscription = id === 4 && isCoverageCustomer("build", sample);
+    const activeSampleSubscription = (id === 4 || id === 5) && isCoverageCustomer("build", sample);
     return json({ ok: true, live: false, sample: true, premiumCents: storedBuildPremiumCents(sample.buildMonthlyPremiumCents),
       status: activeSampleSubscription ? "active" : null, pendingCancel: false, nextBillingAt: null,
       canStart: false, canCancel: activeSampleSubscription, canUpdateCard: activeSampleSubscription, invoices: [],
