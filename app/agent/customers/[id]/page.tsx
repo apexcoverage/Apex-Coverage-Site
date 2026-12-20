@@ -132,6 +132,7 @@ type PreviewAutoBilling = {
   canStart?: boolean;
   canUpdateCard?: boolean;
   canCancel?: boolean;
+  cancelScope?: "subscription" | "auto";
   needsReview?: boolean;
 };
 
@@ -1244,7 +1245,9 @@ export default function CustomerProfilePage() {
     }
 
     const confirmed = window.confirm(
-      "Cancel only Auto monthly billing at the end of its current period? This does not cancel Build billing."
+      confirmedAutoBilling?.cancelScope === "subscription"
+        ? "End this Stripe subscription at the end of its current period? This stops all billing on this subscription."
+        : "Cancel only Auto monthly billing at the end of its current period? This does not cancel Build billing."
     );
     if (!confirmed) return;
 
@@ -1256,6 +1259,7 @@ export default function CustomerProfilePage() {
         body: JSON.stringify({
           id: auto.id,
           stripeSubscriptionId: subscriptionId,
+          cancelScope: confirmedAutoBilling?.cancelScope,
         }),
       });
       const data = await res.json();
@@ -1946,12 +1950,9 @@ export default function CustomerProfilePage() {
                 <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3">
                   <button type="button" className={billingSecondary} onClick={updateCard} disabled={billingActionLoading || !(confirmedAutoBilling?.canUpdateCard ?? Boolean(billingAuto.stripeCustomerId))}>Update customer default card</button>
                   {confirmedAutoBilling?.subscriptionId && confirmedAutoBilling.canCancel !== false && (
-                    <button type="button" className={billingCancel} onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>Cancel Auto at period end</button>
+                    <button type="button" className={billingCancel} onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>{confirmedAutoBilling.cancelScope === "subscription" ? "Cancel subscription at period end" : "Cancel Auto at period end"}</button>
                   )}
                 </div>
-                {confirmedAutoBilling?.subscriptionId && confirmedAutoBilling.canCancel === false && !confirmedAutoBilling.cancelAtPeriodEnd && (
-                  <BillingNotice>Verify in Stripe that this older or unmatched subscription bills only Auto before canceling.</BillingNotice>
-                )}
                 <PaymentHistory rows={paymentHistoryRows} onViewReceipt={viewReceipt} />
                 <details className="border-t border-slate-200 pt-3 text-slate-600">
                   <summary className="cursor-pointer font-medium">Stripe record details</summary>
