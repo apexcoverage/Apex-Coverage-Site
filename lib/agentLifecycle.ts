@@ -9,6 +9,10 @@ export function coverageStage(kind: "auto" | "build", status?: string): Coverage
   return "pipeline";
 }
 
+export function canReopenCoverage(status?: string) {
+  return ["inactive", "canceled", "cancelled"].includes(String(status || "").trim().toLowerCase());
+}
+
 export function isCoverageCustomer(
   kind: "auto" | "build",
   record: { status?: string; policyNumber?: string }

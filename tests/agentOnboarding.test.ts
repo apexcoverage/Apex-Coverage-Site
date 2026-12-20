@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cleanSetupDetails, setupMissingInformation, autoPolicyNumber } from "../lib/agentOnboarding";
-import { coverageStage, sameContact } from "../lib/agentLifecycle";
+import { canReopenCoverage, coverageStage, sameContact } from "../lib/agentLifecycle";
 import { getDefaultRateConfig } from "../lib/quotes/rateConfigStore";
 import { validRateConfig } from "../lib/quotes/persistentRateConfig";
 
@@ -35,4 +35,9 @@ test("rate edits reject malformed factors", () => {
   assert.equal(validRateConfig(config), true);
   assert.equal(validRateConfig({ ...config, auto: { ...config.auto, minimumLiabilityMonthly: -1 } }), false);
   assert.equal(validRateConfig({ ...config, auto: { ...config.auto, liabilityBaseMonthly: "many" } }), false);
+});
+
+test("only inactive or canceled coverage can be reopened for customer setup", () => {
+  for (const status of ["Inactive", "Canceled", " CANCELLED "]) assert.equal(canReopenCoverage(status), true);
+  for (const status of [undefined, "New", "Onboarding", "Won", "Active", "Lost", "Archived", "Do Not Contact"]) assert.equal(canReopenCoverage(status), false);
 });

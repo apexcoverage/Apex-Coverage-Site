@@ -4,7 +4,7 @@ import { formatPhoneDisplay } from "@/lib/phoneDisplay";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { coverageStage, sameRequestVehicle } from "@/lib/agentLifecycle";
+import { canReopenCoverage, coverageStage, sameRequestVehicle } from "@/lib/agentLifecycle";
 
 type AutoLead = {
   id: number;
@@ -587,12 +587,12 @@ export default function AgentDashboardPage() {
     if (!item.relatedAutoLead) await createAutoRequestFromBuild(item.buildReview);
   }
 
-  async function beginCustomerSetup(item: DashboardItem) {
+  async function beginCustomerSetup(item: DashboardItem, action: "begin" | "reopen" = "begin") {
     setSavingKey(item.key);
     try {
       const response = await fetch("/api/agent/onboarding", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: item.kind === "auto-quote" ? "auto" : "build", id: item.id }),
+        body: JSON.stringify({ kind: item.kind === "auto-quote" ? "auto" : "build", id: item.id, action }),
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "Could not start setup.");
@@ -1005,6 +1005,11 @@ export default function AgentDashboardPage() {
                         <div className="flex min-w-[170px] flex-wrap justify-end gap-1">
                           {view === "pipeline" && <Link href={"/agent/quotes/new/" + (item.kind === "auto-quote" ? "auto?fromLead=auto-" : "modified-vehicle?fromLead=build-") + item.id} className="rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800">Create quote</Link>}
                           {view === "closed" && !/^(do not contact|inactive|cancelled|canceled)$/i.test(item.status) && <button type="button" disabled={disabled} className="rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800" onClick={() => item.kind === "auto-quote" ? updateAutoLead(item.id, { status: "In Progress" }) : updateBuildReview(item.id, { status: "Under Review" })}>Reopen request</button>}
+                          {view === "closed" && canReopenCoverage(item.status) && (
+                            <button type="button" disabled={disabled} className="rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800" onClick={() => beginCustomerSetup(item, "reopen")}>
+                              Reopen {item.kind === "auto-quote" ? "Auto" : "Build"}
+                            </button>
+                          )}
                           {view === "closed" ? null : view === "onboarding" ? (
                             <Link href={`/agent/onboarding/${item.kind === "auto-quote" ? "auto" : "build"}-${item.id}`} className="rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white">Continue setup</Link>
                           ) : item.kind === "build-review" ? (

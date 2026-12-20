@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getStoredQuote } from "@/lib/quotes/persistentStore";
 import { requireEmployeeApi } from "@/lib/internalAuth";
-import { coverageStage, sameContact } from "@/lib/agentLifecycle";
+import { agentReviewPreview } from "@/lib/agentPreview";
+import { canReopenCoverage, coverageStage, sameContact } from "@/lib/agentLifecycle";
 import { autoPolicyNumber, cleanSetupDetails, setupMissingInformation } from "@/lib/agentOnboarding";
 import { agentListBuildReviews, agentListLeads, agentUpdateBuildReview, agentUpdateLead } from "@/lib/agentAppsScript";
 
@@ -50,12 +51,26 @@ export async function POST(request: Request) {
   const selection = parseSelection(body.kind, body.id);
   if (!selection) return NextResponse.json({ ok: false, error: "Select a valid pipeline request." }, { status: 400 });
   const action = body.action || "begin";
-  if (!["begin", "save", "activate"].includes(action)) {
+  if (!["begin", "reopen", "save", "activate"].includes(action)) {
     return NextResponse.json({ ok: false, error: "Unknown setup action." }, { status: 400 });
+  }
+  if (agentReviewPreview() && action !== "reopen") {
+    return NextResponse.json({ ok: false, error: "You can reopen sample coverage here, but other setup actions are disabled in this preview." }, { status: 403 });
   }
   try {
     const setup = await findSetup(selection.kind, selection.id);
     if (!setup) return NextResponse.json({ ok: false, error: "Request not found." }, { status: 404 });
+    if (action === "reopen") {
+      if (!canReopenCoverage(setup.source.status)) {
+        return NextResponse.json({ ok: false, error: "Only inactive or canceled coverage can be reopened for setup." }, { status: 409 });
+      }
+      const update = selection.kind === "auto" ? agentUpdateLead : agentUpdateBuildReview;
+      await update(selection.id, {
+        status: "Onboarding",
+        activityNote: "Inactive coverage reopened for customer setup; coverage and billing not restarted",
+      });
+      return NextResponse.json({ ok: true, path: "/agent/onboarding/" + selection.kind + "-" + selection.id });
+    }
     if (coverageStage(selection.kind, setup.source.status) === "closed") {
       return NextResponse.json({ ok: false, error: "Reopen this request before starting customer setup." }, { status: 409 });
     }
