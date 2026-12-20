@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
-import { agentLiveBillingRecords, agentReadAutoBillingLead, requireBillingPreviewSheet } from "@/lib/agentAppsScript";
+import { agentListLeads, agentLiveBillingRecords, agentReadAutoBillingLead, requireBillingPreviewSheet } from "@/lib/agentAppsScript";
 import { AutoBillingLookupError, findAutoTestBilling } from "@/lib/autoStripeBillingTest";
 import { buildBillingTestEnabled } from "@/lib/buildBillingTest";
 import { requireEmployeeApi } from "@/lib/internalAuth";
 import { LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
+import { agentReviewPreview } from "@/lib/agentPreview";
 import { isCoverageCustomer } from "@/lib/agentLifecycle";
 
 export const runtime = "nodejs";
@@ -13,10 +14,16 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const denied = await requireEmployeeApi(req);
   if (denied) return denied;
-  const live = liveBuildBillingEnabled();
-  if (!live && !buildBillingTestEnabled()) return NextResponse.json({ ok: false, error: "Auto billing is unavailable in this deployment." }, { status: 404 });
   const id = Number(new URL(req.url).searchParams.get("leadId"));
   if (!Number.isSafeInteger(id) || id < 2) return NextResponse.json({ ok: false, error: "Select a valid Auto record." }, { status: 400 });
+  if (agentReviewPreview()) {
+    const { rows } = await agentListLeads();
+    const sample = rows?.find((row: { id: number }) => row.id === id);
+    if (!sample || !isCoverageCustomer("auto", sample)) return NextResponse.json({ ok: false, error: "Active Auto sample not found." }, { status: 404 });
+    return NextResponse.json({ ok: true, sample: true, leadId: id, subscriptionId: "sample-auto-" + id, status: "active", cancelAtPeriodEnd: false, canStart: false }, { headers: { "Cache-Control": "no-store" } });
+  }
+  const live = liveBuildBillingEnabled();
+  if (!live && !buildBillingTestEnabled()) return NextResponse.json({ ok: false, error: "Auto billing is unavailable in this deployment." }, { status: 404 });
   try {
     await requireBillingPreviewSheet();
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
@@ -27,6 +34,7 @@ export async function GET(req: Request) {
         cancelAtPeriodEnd: Boolean(state.current?.cancel_at_period_end), combined: state.combined,
         canStart: !state.current && !state.needsReview && isCoverageCustomer("auto", state.record),
         needsReview: state.needsReview,
+        canUpdateCard: Boolean(state.customer),
       }, { headers: { "Cache-Control": "no-store" } });
     }
     const lead = await agentReadAutoBillingLead(id);

@@ -60,7 +60,7 @@ export async function POST(req: Request) {
     const live = liveBuildBillingEnabled();
     if (live) {
       const state = await livePlanState(stripe, await agentLiveBillingRecords(), "auto", leadId);
-      if (state.combined || !state.current || (stripeSubscriptionId && stripeSubscriptionId !== state.current.id)) {
+      if (state.combined || !state.current || stripeSubscriptionId !== state.current.id) {
         throw new LiveBillingError("No separate current Auto subscription matches this record. No cancellation was made.");
       }
       stripeSubscriptionId = state.current.id;

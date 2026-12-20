@@ -125,7 +125,19 @@ test("Build status and renewal date use only its subscription and invoices", asy
   assert.equal(state.subscriptionPremiumCents, 3700);
   assert.equal(state.nextBillingAt, 1893456000);
   assert.equal(state.canStart, false);
+  assert.equal(state.subscriptionId, "sub_build");
+  assert.equal(state.canCancel, true);
   assert.deepEqual(f.invoiceRequests, ["sub_build"]);
+});
+
+test("ambiguous Build subscriptions never expose a cancel target", async () => {
+  const f = fixture();
+  f.plans.push(subscription("sub_build_1", "active", buildMetadata));
+  f.plans.push(subscription("sub_build_2", "active", buildMetadata));
+  const state = await readBuildTestBilling(f.stripe, details.customer, buildKey);
+  assert.equal(state.canStart, false);
+  assert.equal(state.canCancel, false);
+  assert.equal(state.subscriptionId, undefined);
 });
 
 test("Build events do not enter Auto webhook processing or manual sync", async () => {

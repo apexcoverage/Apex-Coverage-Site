@@ -74,10 +74,13 @@ function sampleRows(action: string): Record<string, unknown>[] {
   if (action === "listLeads") return [
     { id: 2, ...sample, ...vehicle, status: "Won", policyNumber: "DEMO-AUTO-0001", monthlyPremium: "89.00", coverage: "Sample Auto coverage", autoDraftPaidAt: Math.floor(Date.now() / 1000) - 172800 },
     { id: 3, ...vehicle, name: "Sample Pipeline Lead", email: "pipeline@example.test", status: "New", documentsReceived: false, requestReference: "PREVIEW-0001" },
+    { id: 6, ...vehicle, name: "Sample Build Only", email: "build-only@example.test", status: "Quoted" },
+    { id: 7, ...vehicle, name: "Sample Auto Only", email: "auto-only@example.test", status: "Won", policyNumber: "DEMO-AUTO-0002", monthlyPremium: "89.00" },
   ];
   if (action === "listBuildReviews") return [
     { id: 4, ...sample, ...vehicle, status: "Active", policyNumber: "DEMO-BUILD-0001", buildMonthlyPremiumCents: 4900, tierInterest: "Apex", documentation: "Receipts, Legacy inspection report",
       professionalInstallStatus: "Prior-owner installation, details on file", buildName: "Sample Build coverage" },
+    { id: 5, ...vehicle, name: "Sample Build Only", email: "build-only@example.test", status: "Active", policyNumber: "DEMO-BUILD-0002", buildMonthlyPremiumCents: 4900 },
   ];
   return [];
 }
