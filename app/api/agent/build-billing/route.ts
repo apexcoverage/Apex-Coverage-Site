@@ -6,7 +6,7 @@ import { assertNoAmbiguousBuildTestSubscription, buildOneTimeTestEnabled, readBu
 import { buildBillingEmail, buildBillingTestEnabled, buildPremiumCents, storedBuildPremiumCents, buildSubscriptionCanRestart } from "@/lib/buildBillingTest";
 import { BuildBillingError, findBuildSubscriptions, getSharedBillingTestCustomer, readBuildInvoiceHistory, readBuildTestBilling, startBuildTestCheckout } from "@/lib/buildStripeBilling";
 import { requireEmployeeApi } from "@/lib/internalAuth";
-import { checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
+import { canCancelLiveCoverageSubscription, checkLegacyCheckout, getLiveStripeCustomer, LiveBillingError, liveBuildBillingEnabled, livePlanState } from "@/lib/liveBuildBilling";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,18 +49,22 @@ export async function GET(request: Request) {
     const record = await buildRecord(id, live);
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
     let needsReview = false;
+    let canUpdateCard = false;
+    let liveCanCancel = false;
     if (live) {
       const selected = await livePlanState(stripe, await agentLiveBillingRecords(), "build", id);
       needsReview = selected.needsReview;
+      canUpdateCard = Boolean(selected.customer);
+      liveCanCancel = canCancelLiveCoverageSubscription("build", selected);
       if (selected.legacy && selected.current) {
         return json({ ok: true, ...await readBuildInvoiceHistory(stripe, [selected.current]), live: true,
-          canStart: false, canCancel: false, canOneTime: false, legacy: selected.combined ? "combined" : "build",
+          canStart: false, canCancel: false, canOneTime: false, canUpdateCard, legacy: selected.combined ? "combined" : "build",
           premiumCents: selected.current.items.data.length === 1 ? selected.current.items.data[0]?.price.unit_amount : null });
       }
     }
     const state = record.key && record.customerId
       ? await readBuildTestBilling(stripe, record.customerId, record.key, live)
-      : { status: null, pendingCancel: false, nextBillingAt: null, subscriptionPremiumCents: null, canStart: true, canCancel: false, invoices: [] };
+      : { status: null, pendingCancel: false, nextBillingAt: null, subscriptionPremiumCents: null, canStart: true, canCancel: false, subscriptionId: undefined, invoices: [] };
     let canOneTime = false;
     let oneTimeReason = "One-time Build checkout is available only in the dedicated Stripe test environment.";
     let oneTimePayments: Awaited<ReturnType<typeof readBuildOneTimeTestHistory>> = [];
@@ -82,7 +86,9 @@ export async function GET(request: Request) {
       }
     }
     return json({
-      ok: true, ...state, live, canOneTime, oneTimeReason, oneTimePayments,
+      ok: true, ...state, live, canOneTime, oneTimeReason, oneTimePayments, canUpdateCard,
+      canCancel: state.canCancel && (!live || liveCanCancel),
+      cancellationNeedsReview: live && Boolean(state.subscriptionId) && !liveCanCancel && !state.pendingCancel,
       canStart: state.canStart && !needsReview && isCoverageCustomer("build", record),
       needsReview,
       premiumCents: state.canStart ? storedBuildPremiumCents(record.premiumCents) : state.subscriptionPremiumCents,
@@ -148,7 +154,9 @@ export async function POST(request: Request) {
         }
       }
       const plans = (await findBuildSubscriptions(stripe, record.customerId, record.key, live)).filter((plan) => !buildSubscriptionCanRestart(plan.status));
-      if (plans.length !== 1) throw new BuildBillingError("There is not exactly one current Build subscription. Check Stripe before canceling.");
+      if (plans.length !== 1 || body.subscriptionId !== plans[0].id || (liveState && (liveState.current?.id !== plans[0].id || !canCancelLiveCoverageSubscription("build", liveState)))) {
+        throw new BuildBillingError("The current Build subscription changed or could not be verified. Refresh before canceling.");
+      }
       await stripe.subscriptions.update(plans[0].id, { cancel_at_period_end: true });
       return json({ ok: true });
     }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type Stripe from "stripe";
 import { billingInvoiceSubscriptionId, billingPreviewMisconfigured, BUILD_BILLING_TAG, buildBillingTestEnabled, buildPremiumCents, isBuildBillingEvent, isBuildBillingInvoice } from "../lib/buildBillingTest";
 import { findAutoTestBilling, findLatestAutoTestCheckout, ownsAutoTestSubscription } from "../lib/autoStripeBillingTest";
-import { AUTO_BILLING_TAG, classifyLiveSubscriptions, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "../lib/liveBuildBilling";
+import { AUTO_BILLING_TAG, canCancelLiveCoverageSubscription, classifyLiveSubscriptions, liveAutoLeadForStripeEvent, liveBuildBillingEnabled, livePlanState, liveStripeOutsideProduction } from "../lib/liveBuildBilling";
 import { getSharedBillingTestCustomer, readBuildTestBilling, startBuildTestCheckout } from "../lib/buildStripeBilling";
 
 const email = "agent-test@example.test";
@@ -125,7 +125,19 @@ test("Build status and renewal date use only its subscription and invoices", asy
   assert.equal(state.subscriptionPremiumCents, 3700);
   assert.equal(state.nextBillingAt, 1893456000);
   assert.equal(state.canStart, false);
+  assert.equal(state.subscriptionId, "sub_build");
+  assert.equal(state.canCancel, true);
   assert.deepEqual(f.invoiceRequests, ["sub_build"]);
+});
+
+test("ambiguous Build subscriptions never expose a cancel target", async () => {
+  const f = fixture();
+  f.plans.push(subscription("sub_build_1", "active", buildMetadata));
+  f.plans.push(subscription("sub_build_2", "active", buildMetadata));
+  const state = await readBuildTestBilling(f.stripe, details.customer, buildKey);
+  assert.equal(state.canStart, false);
+  assert.equal(state.canCancel, false);
+  assert.equal(state.subscriptionId, undefined);
 });
 
 test("Build events do not enter Auto webhook processing or manual sync", async () => {
@@ -279,4 +291,49 @@ test("a live Build checkout creates a separate Stripe subscription without repla
   assert.equal(auto.items.data[0].price.unit_amount, 8900);
   assert.equal(auto.status, "active");
   assert.match(f.requests[0].options.idempotencyKey!, /^live:/);
+});
+
+
+test("one Stripe customer can have two independently cancelable single-product subscriptions", () => {
+  const auto = { id: 8, email, status: "Won", billingTrack: "separate", stripeCustomerId: "cus_test", stripeSubscriptionId: "sub_auto" };
+  const build = { id: 9, email, status: "Active", billingTrack: "separate", buildStripeCustomerId: "cus_test", buildBillingKey: buildKey };
+  const group = { autos: [auto], builds: [build] };
+  const a = subscription("sub_auto", "active", { [AUTO_BILLING_TAG]: "1", leadId: "8" });
+  const b = subscription("sub_build", "active", buildMetadata);
+  const aState = classifyLiveSubscriptions([a, b], group, auto, "auto");
+  const bState = classifyLiveSubscriptions([a, b], group, build, "build");
+  assert.equal(aState.current?.customer, bState.current?.customer);
+  assert.equal(canCancelLiveCoverageSubscription("auto", { ...aState, record: auto, group }), true);
+  assert.equal(canCancelLiveCoverageSubscription("build", { ...bState, record: build, group }), true);
+  assert.equal(canCancelLiveCoverageSubscription("build", { ...bState, current: a, record: build, group }), false);
+  assert.equal(canCancelLiveCoverageSubscription("auto", { ...aState, current: b, record: auto, group }), false);
+});
+
+test("an untagged old subscription stays review-only when either coverage row becomes inactive", () => {
+  const old = subscription("sub_old", "active", {});
+  const auto = { id: 8, email, status: "Won", stripeSubscriptionId: old.id };
+  const build = { id: 9, email, status: "Active" };
+  for (const [autoStatus, buildStatus] of [["Won", "Inactive"], ["Inactive", "Active"], ["Won", "Active"]]) {
+    const group = { autos: [{...auto, status: autoStatus}], builds: [{...build, status: buildStatus}] };
+    if (autoStatus === "Won") {
+      const record = group.autos[0];
+      const state = classifyLiveSubscriptions([old], group, record, "auto");
+      assert.equal(canCancelLiveCoverageSubscription("auto", { ...state, record, group }), false);
+    }
+    if (buildStatus === "Active") {
+      const record = group.builds[0];
+      const state = classifyLiveSubscriptions([old], group, record, "build");
+      assert.equal(canCancelLiveCoverageSubscription("build", { ...state, record, group }), false);
+    }
+  }
+});
+
+test("Build-only cancel requires one tagged item and no Auto claim, including inactive rows", () => {
+  const b = subscription("sub_build", "active", buildMetadata);
+  const record = { id: 9, email, status: "Active", buildBillingKey: buildKey };
+  const state = { current: b, record, group: { autos: [], builds: [record] }, legacy: false, combined: false };
+  assert.equal(canCancelLiveCoverageSubscription("build", state), true);
+  assert.equal(canCancelLiveCoverageSubscription("build", { ...state, current: { ...b, metadata: {...b.metadata, [AUTO_BILLING_TAG]:"1"} } }), false);
+  assert.equal(canCancelLiveCoverageSubscription("build", { ...state, current: {...b, items:{...b.items,data:[...b.items.data, ...b.items.data]}} }), false);
+  assert.equal(canCancelLiveCoverageSubscription("build", { ...state, group: { ...state.group, autos: [{ id: 8, status:"Inactive", stripeSubscriptionId:b.id }] } }), false);
 });

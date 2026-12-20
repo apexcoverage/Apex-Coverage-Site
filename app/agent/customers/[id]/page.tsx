@@ -1,7 +1,7 @@
 "use client";
 
 import { formatPhoneDisplay } from "@/lib/phoneDisplay";
-import { coverageStage, isCoverageCustomer } from "@/lib/agentLifecycle";
+import { coverageStage, isCoverageCustomer, sameContact } from "@/lib/agentLifecycle";
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -130,6 +130,8 @@ type PreviewAutoBilling = {
   cancelAtPeriodEnd: boolean;
   combined?: boolean;
   canStart?: boolean;
+  canUpdateCard?: boolean;
+  canCancel?: boolean;
   needsReview?: boolean;
 };
 
@@ -699,9 +701,11 @@ export default function CustomerProfilePage() {
     const key = contactKey(seed);
     const matchedAutos = autoLeads.filter((lead) => contactKey(lead) === key);
     const matchedBuilds = buildReviews.filter((review) => contactKey(review) === key);
-    // Keep billing on the original auto record when agents browse other coverage records.
-    const billingAuto = matchedAutos.find((lead) => (lead.status || "") === "Won") || matchedAutos[0];
-    const billingBuild = matchedBuilds.find((review) => (review.status || "") === "Active") || matchedBuilds[0];
+    // A prospect match is not a billable policy. Never use a name-only match for billing.
+    const billingAutos = matchedAutos.filter((row) => (row === seed || sameContact(row, seed)) && isCoverageCustomer("auto", row));
+    const billingBuilds = matchedBuilds.filter((row) => (row === seed || sameContact(row, seed)) && isCoverageCustomer("build", row));
+    const billingAuto = billingAutos.find((row) => row.id === selectedAutoId) || billingAutos.find((row) => row === seed) || billingAutos[0];
+    const billingBuild = billingBuilds.find((row) => row.id === selectedBuildId) || billingBuilds.find((row) => row === seed) || billingBuilds[0];
     const billingDisplay = (billingAuto?.addressLine1 ? billingAuto : billingBuild?.addressLine1 ? billingBuild : billingAuto || billingBuild) || seed;
     const auto = matchedAutos.find((row) => row.id === selectedAutoId) || seedAuto || matchedAutos.find((row) => isCoverageCustomer("auto", row)) || matchedAutos[0];
     const activeBuilds = matchedBuilds.filter((row) => isCoverageCustomer("build", row));
@@ -714,6 +718,7 @@ export default function CustomerProfilePage() {
       autos: matchedAutos,
       builds: matchedBuilds,
       billingAuto,
+      billingBuild,
       billingDisplay,
       activeBuilds,
       primaryBuild,
@@ -1202,7 +1207,7 @@ export default function CustomerProfilePage() {
 
   async function updateCard() {
     const auto = profile?.billingAuto;
-    if (!auto?.stripeCustomerId) {
+    if (!auto || !(confirmedAutoBilling?.canUpdateCard ?? Boolean(auto.stripeCustomerId))) {
       alert("Start billing first before updating the card on file.");
       return;
     }
@@ -1232,14 +1237,14 @@ export default function CustomerProfilePage() {
 
   async function cancelSubscription() {
     const auto = profile?.billingAuto;
-    const subscriptionId = confirmedAutoBilling?.combined ? undefined : confirmedAutoBilling?.subscriptionId;
+    const subscriptionId = confirmedAutoBilling?.canCancel === false || confirmedAutoBilling?.combined || confirmedAutoBilling?.cancelAtPeriodEnd ? undefined : confirmedAutoBilling?.subscriptionId;
     if (!auto || !subscriptionId) {
       alert("This customer does not have an active Stripe subscription to cancel.");
       return;
     }
 
     const confirmed = window.confirm(
-      "Cancel this subscription at the end of the current billing period?"
+      "Cancel only Auto monthly billing at the end of its current period? This does not cancel Build billing."
     );
     if (!confirmed) return;
 
@@ -1478,7 +1483,8 @@ export default function CustomerProfilePage() {
   const billingAuto = profile.billingAuto;
   const primaryBuild = profile.primaryBuild;
   const display = profile.display;
-  const showBuildBilling = Boolean(primaryBuild);
+  const billingBuild = profile.billingBuild;
+  const showBuildBilling = Boolean(billingBuild);
   const autoVehicleLines = auto ? parseCardVehicles(auto).map((vehicle) =>
     [vehicle.year, vehicle.make, vehicle.model, vehicle.vin].filter(Boolean).join(" ")
   ) : [];
@@ -1938,11 +1944,14 @@ export default function CustomerProfilePage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3">
-                  <button type="button" className={billingSecondary} onClick={updateCard} disabled={billingActionLoading}>Update card on file</button>
-                  {confirmedAutoBilling?.subscriptionId && (
+                  <button type="button" className={billingSecondary} onClick={updateCard} disabled={billingActionLoading || !(confirmedAutoBilling?.canUpdateCard ?? Boolean(billingAuto.stripeCustomerId))}>Update customer default card</button>
+                  {confirmedAutoBilling?.subscriptionId && confirmedAutoBilling.canCancel !== false && (
                     <button type="button" className={billingCancel} onClick={cancelSubscription} disabled={billingActionLoading || confirmedAutoBilling.cancelAtPeriodEnd}>Cancel Auto at period end</button>
                   )}
                 </div>
+                {confirmedAutoBilling?.subscriptionId && confirmedAutoBilling.canCancel === false && !confirmedAutoBilling.cancelAtPeriodEnd && (
+                  <BillingNotice>Verify in Stripe that this older or unmatched subscription bills only Auto before canceling.</BillingNotice>
+                )}
                 <PaymentHistory rows={paymentHistoryRows} onViewReceipt={viewReceipt} />
                 <details className="border-t border-slate-200 pt-3 text-slate-600">
                   <summary className="cursor-pointer font-medium">Stripe record details</summary>
@@ -1953,7 +1962,7 @@ export default function CustomerProfilePage() {
                 </details>
               </BillingPanel>
             )}
-            {showBuildBilling && primaryBuild && <BuildBillingPanel key={primaryBuild.id} id={primaryBuild.id} name={primaryBuild.name} email={primaryBuild.email} vin={primaryBuild.vin} savedPremiumCents={storedBuildPremiumCents(primaryBuild.buildMonthlyPremiumCents)} />}
+            {billingBuild && <BuildBillingPanel key={billingBuild.id} id={billingBuild.id} name={billingBuild.name} email={billingBuild.email} vin={billingBuild.vin} showCardAction={!billingAuto || confirmedAutoBilling?.combined || confirmedAutoBilling?.canUpdateCard !== true} savedPremiumCents={storedBuildPremiumCents(billingBuild.buildMonthlyPremiumCents)} />}
           </section>
 
           <section className="card" id="profile-activity">
